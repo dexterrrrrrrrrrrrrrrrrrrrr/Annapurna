@@ -78,7 +78,7 @@ All proposals pause at a **Human-in-the-Loop Confirmation Gate** where the Admin
 - **3D & Mapping:** Three.js (WebGL), Leaflet, `@vis.gl/react-google-maps`
 - **QR & Computer Vision:** `qrcode`, `jsqr`
 - **Backend:** Node.js, Express 4, `tsx`, `dotenv`
-- **AI & Live Data APIs:** `@google/genai` (Gemini Multimodal & Structured JSON Interactions), Open-Meteo Forecast API, OpenStreetMap Nominatim & Overpass API
+- **AI & Live Data APIs:** Direct HTTP (NVIDIA NIM hosted text, vision & speech), Open-Meteo Forecast API, OpenStreetMap Nominatim & Overpass API
 - **PWA Support:** Web App Manifest + Network-First Service Worker (`public/sw.js`)
 
 ---
@@ -109,7 +109,7 @@ All proposals pause at a **Human-in-the-Loop Confirmation Gate** where the Admin
 - **Node.js** v22+
 - **npm**
 - **Python 3.10–3.13** with the ML dependencies installed (Python 3.12 recommended)
-- A **Gemini API Key** (and optional **Google Maps JavaScript API Key** for Google Maps layer switching alongside Leaflet/OSM)
+- A **NVIDIA API Key** (and optional **Google Maps JavaScript API Key** for Google Maps layer switching alongside Leaflet/OSM)
 
 ### 1. Install Dependencies
 ```bash
@@ -124,7 +124,7 @@ cp .env.example .env
 ```
 
 ```env
-GEMINI_API_KEY="your_gemini_api_key"
+NVIDIA_API_KEY="your_nvidia_api_key"
 APP_URL="http://localhost:3000"
 VITE_GOOGLE_MAPS_API_KEY="your_google_maps_key"
 ```
@@ -162,3 +162,7 @@ importance, and error bands as the original. No fixed artifact or cloud AI key i
 The forecasting API needs Python on the server (optionally set `PYTHON_BIN` to your virtualenv interpreter); forecasting is unavailable offline rather than silently using Ridge.
 
 ML regression tests: `python3 -m unittest discover -s ml -p "test_*.py"`.
+
+### NVIDIA AI setup
+
+Set `NVIDIA_API_KEY` on the server (never in a Vite variable). The existing AI endpoints use hosted Nemotron 3 Nano Omni for images/OCR, Nemotron 3.5 Lightning for text/dispatch and Magpie TTS for English/Hindi. Kannada speech uses the existing browser fallback. Set optional `NVIDIA_VISION_MODEL` and `NVIDIA_TEXT_MODEL` to compatible hosted models if access changes. Hosted prototype quotas and availability may change; use only synthetic/consented examples. The public demo limits NVIDIA to two concurrent requests, ten per minute and 150 per UTC day per running process (the counter resets upon restart; account-level quotas are authoritative).
