@@ -1009,7 +1009,7 @@ export const KitchenForecastPanel: React.FC<KitchenForecastPanelProps> = ({
                     </div>
                   ) : (
                     <div className="py-8 text-center text-xs text-[#66756D]">
-                      Import at least 14 days of kitchen history to run an untouched chronological backtest.
+                      {forecast.reason || "Import at least 14 days of kitchen history to run an untouched chronological backtest."}
                     </div>
                   )}
                 </div>

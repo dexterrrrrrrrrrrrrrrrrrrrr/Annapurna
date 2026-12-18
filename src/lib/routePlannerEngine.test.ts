@@ -502,6 +502,8 @@ test('multi-stop manifest preserves per-batch drop quantities and never invents 
   };
   const plan=solveShelterRoutePlan(params);
   assert.ok(plan.routes.length > 0);
+  assert.equal(plan.summary.totalServings,80);
+  for (const batch of params.batches) assert.ok(plan.routes.flatMap(r=>r.allocations).filter(a=>a.batchId===batch.id).reduce((n,a)=>n+a.servings,0)<=batch.confirmedServings);
   for (const route of plan.routes) {
     for (const alloc of route.allocations) {
       assert.ok(route.stops.some(s=>s.kind==='dropoff-centre' && s.batchId===alloc.batchId && s.requestId===alloc.requestId && s.servings===alloc.servings));
