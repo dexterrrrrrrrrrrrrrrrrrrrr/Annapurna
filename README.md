@@ -78,7 +78,7 @@ All proposals pause at a **Human-in-the-Loop Confirmation Gate** where the Admin
 - **3D & Mapping:** Three.js (WebGL), Leaflet, `@vis.gl/react-google-maps`
 - **QR & Computer Vision:** `qrcode`, `jsqr`
 - **Backend:** Node.js, Express 4, `tsx`, `dotenv`
-- **AI & Live Data APIs:** Direct HTTP (NVIDIA NIM hosted text, vision & speech), Open-Meteo Forecast API, OpenStreetMap Nominatim & Overpass API
+- **AI & Live Data APIs:** Direct HTTP (Gemini hosted vision; NVIDIA NIM hosted text, speech & fallback vision), Open-Meteo Forecast API, OpenStreetMap Nominatim & Overpass API
 - **PWA Support:** Web App Manifest + Network-First Service Worker (`public/sw.js`)
 
 ---
@@ -163,6 +163,6 @@ The forecasting API needs Python on the server (optionally set `PYTHON_BIN` to y
 
 ML regression tests: `python3 -m unittest discover -s ml -p "test_*.py"`.
 
-### NVIDIA AI setup
+### Hybrid AI setup
 
-Set `NVIDIA_API_KEY` on the server (never in a Vite variable). The existing AI endpoints use hosted Nemotron 3 Nano Omni for images/OCR, Nemotron 3.5 Lightning for text/dispatch and Magpie TTS for English/Hindi. Kannada speech uses the existing browser fallback. Set optional `NVIDIA_VISION_MODEL` and `NVIDIA_TEXT_MODEL` to compatible hosted models if access changes. Hosted prototype quotas and availability may change; use only synthetic/consented examples. The public demo limits NVIDIA to two concurrent requests, ten per minute and 150 per UTC day per running process (the counter resets upon restart; account-level quotas are authoritative).
+Set `NVIDIA_API_KEY` on the server (never in a Vite variable). Set optional `GEMINI_API_KEY` on the server to use Gemini 3.1 Flash-Lite for food photos and bill OCR (optional `GEMINI_VISION_MODEL` override). Without it, the existing NVIDIA vision path is used. Nemotron 3.5 Lightning handles text/dispatch and Magpie TTS handles English/Hindi. Kannada speech uses the existing browser fallback. Set optional `NVIDIA_VISION_MODEL` and `NVIDIA_TEXT_MODEL` to compatible hosted models if access changes. Hosted prototype quotas and availability may change; use only synthetic/consented examples. The public demo limits hosted AI calls to two concurrent requests, ten per minute and 150 per UTC day per running process (the counter resets upon restart; account-level quotas are authoritative).
