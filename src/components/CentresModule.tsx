@@ -121,9 +121,15 @@ export const CentresModule: React.FC<CentresModuleProps> = () => {
   // Active deliveries & requests for selected centre
   const centreDeliveries = useMemo(() => {
     if (!activeCentre) return [];
-    return state.deliveries.filter(
-      (j) => j.centreId === activeCentre.id && j.status !== 'Cancelled',
-    );
+    return state.deliveries.flatMap(j=>{
+      if (j.status==='Cancelled') return [];
+      const drops=j.stops.filter(s=>s.kind==='dropoff-centre' && s.targetId===activeCentre.id);
+      if (!drops.length) return [];
+      const target=drops.find(s=>!s.completed)??drops[0];
+      return [{...j,centreId:activeCentre.id,centreName:activeCentre.name,batchId:target.batchId,
+        requestId:target.requestId??j.requestId,servings:drops.reduce((n,s)=>n+(s.servings??j.servings),0),
+        status:drops.every(s=>s.completed)?'Delivered' as const:j.status}];
+    });
   }, [state.deliveries, activeCentre]);
 
   const centreRequests = useMemo(() => {
@@ -467,7 +473,9 @@ export const CentresModule: React.FC<CentresModuleProps> = () => {
           ) : (
             <div className="space-y-3.5">
               {centreDeliveries.map((job) => {
-                const recvVal = receiptServings[job.id] ?? job.servings;
+                const activeDrop = job.stops.find(s=>!s.completed);
+                const canReceive=job.status==='Out for Delivery' && activeDrop?.kind==='dropoff-centre' && activeDrop.targetId===activeCentre?.id;
+                const recvVal = receiptServings[job.id] ?? (canReceive ? activeDrop?.servings ?? job.servings : job.servings);
                 const issueVal = receiptIssues[job.id] ?? '';
                 return (
                   <div
@@ -541,7 +549,7 @@ export const CentresModule: React.FC<CentresModuleProps> = () => {
                           <input
                             type="number"
                             min={0}
-                            max={job.servings + 20}
+                            max={canReceive ? activeDrop?.servings ?? job.servings : job.servings}
                             value={recvVal}
                             onChange={(e) =>
                               setReceiptServings((prev) => ({
@@ -571,6 +579,7 @@ export const CentresModule: React.FC<CentresModuleProps> = () => {
                         <div className="sm:col-span-4">
                           <button
                             type="button"
+                            disabled={!canReceive}
                             onClick={() =>
                               confirmCentreReceipt({
                                 requestId: job.requestId,

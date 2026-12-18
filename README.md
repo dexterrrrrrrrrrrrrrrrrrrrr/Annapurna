@@ -166,3 +166,18 @@ ML regression tests: `python3 -m unittest discover -s ml -p "test_*.py"`.
 ### Hybrid AI setup
 
 Set `NVIDIA_API_KEY` on the server (never in a Vite variable). Set optional `GEMINI_API_KEY` on the server to use Gemini 3.1 Flash-Lite for food photos and bill OCR (optional `GEMINI_VISION_MODEL` override). Without it, the existing NVIDIA vision path is used. Nemotron 3.5 Lightning handles text/dispatch and Magpie TTS handles English/Hindi. Kannada speech uses the existing browser fallback. Set optional `NVIDIA_VISION_MODEL` and `NVIDIA_TEXT_MODEL` to compatible hosted models if access changes. Hosted prototype quotas and availability may change; use only synthetic/consented examples. The public demo limits hosted AI calls to two concurrent requests, ten per minute and 150 per UTC day per running process (the counter resets upon restart; account-level quotas are authoritative).
+
+### Shared operations across devices
+The public URL retains local demo mode. For a private team workspace, apply
+`db/shared-operations.sql` to Supabase, provision one row with the SHA-256 hex
+digest of a securely generated 32-byte hex token, and configure the server's
+`SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` and `ANNAPURNA_WORKSPACE_HASH`.
+Open the same private link (`/#workspace=<token>`) on each device. Keep the
+token private: every holder can act in all demo roles. This is a shared demo
+workspace, not per-role authenticated production access. The first device
+initializes the shared workspace with demo seed data; existing local data is
+not silently uploaded. Updates use polling and revision-checked writes; if
+another device wins a conflicting write, the app reloads the latest state and
+asks the user to retry. Unsynchronized actions remain in memory while the tab
+is open. The shared snapshot is bounded; large photo attachments may exceed
+the size limit. No additional Render service or disk is required.

@@ -31,11 +31,14 @@ import type {
 import {
   BENGALURU_AREAS,
   createDemoSeedPayload,
+  createInitialSeedState,
   createStarterAdminDemoPayload,
   loadPersistedState,
   resetPersistedState,
   savePersistedState,
 } from './dataAccess';
+import { workspaceToken, getOperations, operationsChanged, applyOperations, fetchOperations, writeOperations } from './sharedOperations';
+import { STORAGE_KEY, mergeOperationalSnapshot, parseOperationalSnapshot, releaseCancelledReservations, receiveCentrePortion } from './operationalSync';
 import { evaluateBatchSpoilage } from '../lib/spoilageEngine';
 import {
   buildMatchExplanation,
@@ -107,6 +110,7 @@ interface AnnaSevaContextValue {
     dispatchTarget?: 'auto' | 'hub';
     sourceKind?: FoodBatch['sourceKind'];
     sourceEventName?: string;
+    targetRequestId?: string;
   }) => {
     ok: boolean;
     batch?: FoodBatch;
@@ -315,12 +319,53 @@ function interpolateLatLng(
 export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const [state, setState] = useState<AnnaSevaState>(() => loadPersistedState());
+  const [token] = useState(workspaceToken);
+  const [state, renderState] = useState<AnnaSevaState>(() => token ? createInitialSeedState() : loadPersistedState());
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
   const stateRef = useRef(state);
-  stateRef.current = state;
-  const skipNextPersistRef = useRef(false);
+  const revisionRef = useRef(-1);
+  const pendingRef = useRef(false);
+  const busyRef = useRef(false);
+  const readyRef = useRef(!token);
+  const syncErrorRef = useRef(false);
+  const notifySyncRef = useRef<(message:string)=>void>(()=>{});
+  const lastStorageRef = useRef<string|null>(null);
+  const flushRef = useRef<()=>void>(()=>{});
+
+  // Commit synchronously: actions that return match counts must see the actual result,
+  // and the next click/tick must not operate on a stale React render.
+  const setState = useCallback((update: AnnaSevaState | ((prev: AnnaSevaState) => AnnaSevaState)) => {
+    if (token && !readyRef.current) {
+      notifySyncRef.current('Waiting for the shared workspace. Please retry in a moment.');
+      return;
+    }
+    let previous = stateRef.current;
+    if (!token) {
+      try {
+        const raw=window.localStorage.getItem(STORAGE_KEY);
+        if (raw && raw !== lastStorageRef.current) {
+          const incoming=parseOperationalSnapshot(raw);
+          if (incoming) previous=mergeOperationalSnapshot(previous,incoming);
+          lastStorageRef.current=raw;
+        }
+      } catch { /* local browser storage unavailable */ }
+    }
+    const proposed = typeof update === 'function' ? update(previous) : update;
+    if (proposed === previous) {
+      if (previous!==stateRef.current) { stateRef.current=previous; renderState(previous); }
+      return;
+    }
+    const reconciled = releaseCancelledReservations(previous, proposed);
+    const next = { ...reconciled, lastSavedAt: new Date().toISOString() };
+    stateRef.current = next;
+    renderState(next);
+    if (token) {
+      if (operationsChanged(previous,next)) { pendingRef.current=true; flushRef.current(); }
+    } else {
+      if (savePersistedState(next)) lastStorageRef.current=window.localStorage.getItem(STORAGE_KEY);
+    }
+  }, [token]);
 
   const pushToast = useCallback((toast: Omit<ToastNotice, 'id'>) => {
     const id = `T-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
@@ -330,37 +375,91 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
     }, 5500);
   }, []);
 
+  notifySyncRef.current = (message) => pushToast({title:'Workspace synchronization',message,tone:'warning'});
+  useEffect(() => {
+    if (!token) return;
+    let stopped=false;
+    const refresh = async () => {
+      if (busyRef.current || stopped) return;
+      busyRef.current=true;
+      try {
+        if (!readyRef.current) {
+          const remote=await fetchOperations(token,-1);
+          if (!remote || stopped) throw new Error('Workspace missing');
+          revisionRef.current=remote.revision;
+          if (remote.snapshot) {
+            const next=applyOperations(stateRef.current,remote.snapshot);
+            stateRef.current=next; renderState(next);
+          } else pendingRef.current=true;
+          readyRef.current=true;
+        }
+        if (pendingRef.current) {
+          pendingRef.current=false;
+          const outgoing=getOperations(stateRef.current);
+          try {
+            const result=await writeOperations(token,revisionRef.current,outgoing);
+            if (stopped) return;
+            if (!result) {
+              // No blind overwrite of an allocation made elsewhere: load winning version.
+              const remote=await fetchOperations(token,-1);
+              if (!remote?.snapshot) throw new Error('Cannot resolve concurrent update');
+              pendingRef.current=false;
+              revisionRef.current=remote.revision;
+              const next=applyOperations(stateRef.current,remote.snapshot);
+              stateRef.current=next; renderState(next);
+              notifySyncRef.current('Another device updated operations first. Latest data loaded; please retry your last action.');
+            } else revisionRef.current=result.revision;
+          } catch(error) { pendingRef.current=true; throw error; }
+        } else {
+          const remote=await fetchOperations(token,revisionRef.current);
+          if (remote?.snapshot && !stopped && !pendingRef.current) {
+            revisionRef.current=remote.revision;
+            const next=applyOperations(stateRef.current,remote.snapshot);
+            stateRef.current=next; renderState(next);
+          }
+        }
+        if (syncErrorRef.current) {
+          syncErrorRef.current=false;
+          pushToast({title:'Workspace reconnected',message:'Operations synchronized again.',tone:'success'});
+        }
+      } catch {
+        if (!syncErrorRef.current && !stopped) {
+          syncErrorRef.current=true;
+          notifySyncRef.current('Connection unavailable. Changes are pending; keep this tab open until it reconnects.');
+        }
+      } finally {busyRef.current=false;}
+    };
+    flushRef.current=()=>{void refresh();};
+    void refresh();
+    const timer=window.setInterval(()=>{if (!document.hidden || pendingRef.current) void refresh();},5000);
+    const onFocus=()=>void refresh();
+    window.addEventListener('focus',onFocus);
+    return ()=>{stopped=true;window.clearInterval(timer);window.removeEventListener('focus',onFocus);flushRef.current=()=>{};};
+  },[token,pushToast]);
+
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  // Persist to single dataAccess layer on changes (skipping writes triggered by external cross-tab sync)
+  // Do not echo received snapshots back into storage or force another tab to switch roles.
   useEffect(() => {
-    if (skipNextPersistRef.current) {
-      skipNextPersistRef.current = false;
-      return;
-    }
-    savePersistedState(state);
-  }, [state]);
-
-  // Real-time cross-tab synchronization via localStorage storage events
-  useEffect(() => {
+    if (token) return;
+    if (!window.localStorage.getItem(STORAGE_KEY)) savePersistedState(stateRef.current);
+    lastStorageRef.current=window.localStorage.getItem(STORAGE_KEY);
     const onStorage = (ev: StorageEvent) => {
-      if (ev.key !== 'anna_seva_state_v2' || !ev.newValue) return;
-      try {
-        const parsed = JSON.parse(ev.newValue) as AnnaSevaState;
-        if (!parsed || !Array.isArray(parsed.batches) || !Array.isArray(parsed.deliveries)) {
-          return;
-        }
-        skipNextPersistRef.current = true;
-        setState(parsed);
-      } catch {
-        // Ignore malformed storage payload
-      }
+      if (ev.key !== STORAGE_KEY || !ev.newValue) return;
+      // Read the current value, not a queued older event.
+      const raw=window.localStorage.getItem(STORAGE_KEY);
+      lastStorageRef.current=raw;
+      const incoming = parseOperationalSnapshot(raw);
+      if (!incoming) return;
+      const next = mergeOperationalSnapshot(stateRef.current, incoming);
+      stateRef.current = next;
+      renderState(next);
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, []);
+  }, [token]);
 
   const referenceTimeMs = nowTickMs + state.simClockOffsetMinutes * 60000;
 
@@ -523,7 +622,8 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
     const timer = window.setInterval(() => {
       const currentRealMs = Date.now();
       setNowTickMs(currentRealMs);
-
+      // Only the visible coordinator advances the shared demo clock and driver animation.
+      if (token && (!readyRef.current || document.hidden || stateRef.current.activeRole !== 'admin' || busyRef.current || pendingRef.current)) return;
       setState((prev) => {
         const refMs = currentRealMs + prev.simClockOffsetMinutes * 60000;
         let changed = false;
@@ -672,10 +772,10 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
           logs: [...newLogs, ...prev.logs].slice(0, 120),
         };
       });
-    }, 1500);
+    }, token ? 10000 : 1500);
 
     return () => window.clearInterval(timer);
-  }, []);
+  }, [token,setState]);
 
   const setActiveRole = useCallback((role: UserRole) => {
     setState((prev) => ({ ...prev, activeRole: role }));
@@ -708,14 +808,14 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const resetDemo = useCallback(() => {
-    const fresh = resetPersistedState();
+    const fresh = token ? createInitialSeedState() : resetPersistedState();
     setState(fresh);
     pushToast({
       title: 'Demo Scenario Reset',
       message: 'Restored starter Hub stock, shelter requests, active delivery, and alarm.',
       tone: 'info',
     });
-  }, [pushToast]);
+  }, [pushToast,token]);
 
   const loadAdminStarterDemo = useCallback(() => {
     const nowMs = Date.now();
@@ -846,14 +946,21 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
       const nextRequests = prev.requests.map((r) => ({ ...r }));
       const nextDrivers = prev.drivers.map((d) => ({ ...d }));
       const newJobs: DeliveryJob[] = [];
+      const committedMatches: AllocationMatch[] = [];
       const newLogs: ActivityLogEntry[] = [];
 
       for (const m of newMatches) {
         const b = nextBatches.find((item) => item.id === m.batchId);
         const r = nextRequests.find((item) => item.id === m.requestId);
-        if (!b || !r) continue;
+        if (!b || !r || r.status==='Delivered') continue;
+        const take=Math.min(m.servings,b.confirmedServings-b.allocatedServings,r.servingsNeeded-r.servingsAllocated);
+        if (take<=0 || !nextDrivers.length) continue;
+        const actual={...m,servings:take};
+        const job=createDeliveryJobForMatch(actual,{...prev,drivers:nextDrivers},Date.now(),[],{isAtHub:b.stage==='At hub'});
+        if (!job) continue;
+        committedMatches.push(actual);
 
-        b.allocatedServings = Math.min(b.confirmedServings, b.allocatedServings + m.servings);
+        b.allocatedServings = Math.min(b.confirmedServings, b.allocatedServings + take);
         if (b.stage === 'Confirmed') {
           b.stage = 'Matched';
           b.history = [
@@ -867,12 +974,10 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
           ];
         }
 
-        r.servingsAllocated = Math.min(r.servingsNeeded, r.servingsAllocated + m.servings);
+        r.servingsAllocated = Math.min(r.servingsNeeded, r.servingsAllocated + take);
         r.status =
           r.servingsAllocated >= r.servingsNeeded ? 'Matched' : 'Partially Matched';
 
-        const tempState: AnnaSevaState = { ...prev, drivers: nextDrivers };
-        const job = createDeliveryJobForMatch(m, tempState, Date.now());
         if (job) {
           newJobs.push(job);
           const drv = nextDrivers.find((d) => d.id === job.driverId);
@@ -893,7 +998,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
         batches: nextBatches,
         requests: nextRequests,
         drivers: nextDrivers,
-        matches: [...newMatches, ...prev.matches],
+        matches: [...committedMatches, ...prev.matches],
         deliveries: [...newJobs, ...prev.deliveries],
         logs: [...newLogs, ...prev.logs].slice(0, 120),
       };
@@ -924,6 +1029,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
       dispatchTarget?: 'auto' | 'hub';
       sourceKind?: FoodBatch['sourceKind'];
       sourceEventName?: string;
+      targetRequestId?: string;
     }) => {
       if (!input.cookedAt) {
         return { ok: false, error: 'Cooked time is mandatory before listing a batch.' };
@@ -991,6 +1097,9 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
         ? snap.batches.find((b) => b.id === input.existingBatchId)
         : undefined;
 
+      if (existingSnap && existingSnap.stage !== 'Expected') {
+        return {ok:false,error:'Only an unconfirmed pre-close notice can be confirmed again.'};
+      }
       const finalBatch: FoodBatch = {
         ...draftBatch,
         id: existingSnap ? existingSnap.id : `B-${101 + snap.batches.length}`,
@@ -1021,12 +1130,12 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
         ? []
         : runGreedySmartMatching({
             batches: withBatchSnap.batches,
-            requests: withBatchSnap.requests,
+            requests: input.targetRequestId ? withBatchSnap.requests.filter(r=>r.id===input.targetRequestId) : withBatchSnap.requests,
             restaurants: withBatchSnap.restaurants,
             centres: withBatchSnap.centres,
             hubs: withBatchSnap.hubs,
             referenceTimeMs: refMs,
-          }).filter((m) => m.batchId === finalBatch.id || m.servings > 0);
+          }).filter((m) => m.batchId === finalBatch.id);
 
       const areaHub =
         snap.hubs.find((h) => h.areaId === finalBatch.areaId) ?? snap.hubs[0];
@@ -1175,6 +1284,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
 
         return {
           ...baseState,
+          batches:baseState.batches.map(b=>b.id===batchForState.id?{...b,directToHub:true}:b),
           drivers: baseState.drivers.map((d) =>
             d.id === fallbackDriver.id ? { ...d, status: 'Alerted' } : d,
           ),
@@ -2069,6 +2179,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
         pickupWindowStart: '21:15',
         pickupWindowEnd: '22:15',
         dispatchTarget: kReq.dispatchMode === 'collect-at-hub' ? 'hub' : 'auto',
+        targetRequestId:kReq.targetRequestId,
       });
 
       if (!res.ok || !res.batch) {
@@ -2347,7 +2458,6 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
           custodyEvents: nextCustody,
           logs: [...newLogs, ...prev.logs].slice(0, 120),
         };
-        stateRef.current = next;
         setState(next);
 
         pushToast({
@@ -2627,7 +2737,6 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
         pushToast({title: 'Dispatch not applied', message: 'Stock, route safety or demand changed. Review the current plan and retry.', tone: 'warning'});
         return { routesDispatched: 0, matchesCreated: 0 };
       }
-      stateRef.current = next;
       setState(next);
 
       if (routesDispatched > 0) {
@@ -3160,13 +3269,13 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
 
         const nextStage: BatchStage = forceReject
           ? 'Expired'
-          : hasLeg2CentreJob
+          : hasLeg2CentreJob && cleanServings >= batch.allocatedServings
             ? 'Out for delivery'
             : 'At hub';
 
         const nextDeliveries = prev.deliveries.map((job) => {
-          if (job.batchId !== input.batchId) return job;
-          if (forceReject) {
+          if (job.status === 'Delivered' || job.status === 'Cancelled' || (job.batchId !== input.batchId && !job.stops.some(s=>s.batchId===input.batchId && !s.completed))) return job;
+          if (forceReject || cleanServings < batch.allocatedServings) {
             return { ...job, status: 'Cancelled' as const };
           }
           if (job.status === 'At Hub' && job.stops.some((s) => s.kind === 'dropoff-centre')) {
@@ -3274,6 +3383,9 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
         };
       });
 
+      const reviewed=stateRef.current.batches.find(b=>b.id===input.batchId);
+      if (reviewed?.stage==='At hub' && reviewed.hubRecheck?.decision==='accepted') runAutoMatching();
+
       pushToast({
         title:
           input.decision === 'rejected'
@@ -3290,7 +3402,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
         tone: input.decision === 'rejected' ? 'danger' : 'success',
       });
     },
-    [pushToast],
+    [pushToast,runAutoMatching],
   );
 
   const confirmCentreReceipt = useCallback(
@@ -3301,75 +3413,23 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
       issueReport?: string;
     }) => {
       const refMs = Date.now() + stateRef.current.simClockOffsetMinutes * 60000;
+      let accepted=false;
       setState((prev) => {
-        const job = prev.deliveries.find((j) => j.id === input.jobId);
-        const nextCustody = job
-          ? appendCustodyEvent(prev.custodyEvents ?? [], {
-              batchId: job.batchId,
-              jobId: job.id,
-              timestamp: new Date(refMs).toISOString(),
-              actor: job.centreName,
-              role: 'centre',
-              action: 'Centre Receipt Confirmed',
-              notes: `Confirmed ${input.servingsReceived} servings received.${input.issueReport ? ` Issue: ${input.issueReport}` : ''}`,
-            })
-          : prev.custodyEvents ?? [];
-
-        return {
-          ...prev,
-          custodyEvents: nextCustody,
-          requests: prev.requests.map((r) =>
-            r.id === input.requestId
-              ? {
-                  ...r,
-                  servingsReceived: input.servingsReceived,
-                  status: 'Delivered',
-                  receiptNote: `Confirmed ${input.servingsReceived} servings received.`,
-                  issueReport: input.issueReport?.trim() || undefined,
-                }
-              : r,
-          ),
-          deliveries: prev.deliveries.map((j) =>
-            j.id === input.jobId
-              ? {
-                  ...j,
-                  status: 'Delivered',
-                  progress: 1,
-                  deliveredAt: j.deliveredAt ?? new Date(refMs).toISOString(),
-                  stops: j.stops.map((s) => ({ ...s, completed: true, qrScanned: true })),
-                }
-              : j,
-          ),
-          batches: job
-            ? prev.batches.map((b) =>
-                b.id === job.batchId
-                  ? {
-                      ...b,
-                      stage: 'Delivered',
-                      history: [
-                        ...b.history,
-                        {
-                          timestamp: new Date(refMs).toISOString(),
-                          stage: 'Delivered',
-                          actor: job.centreName,
-                          note: `Centre confirmed receipt of ${input.servingsReceived} servings.${input.issueReport ? ` Issue noted: ${input.issueReport}` : ''}`,
-                        },
-                      ],
-                    }
-                  : b,
-              )
-            : prev.batches,
-          logs: [
-            makeLog(
-              'centre',
-              'Receipt Confirmed',
-              `Confirmed ${input.servingsReceived} servings received${input.issueReport ? ` (Issue: ${input.issueReport})` : ''}.`,
-              job?.batchId,
-            ),
-            ...prev.logs,
-          ],
-        };
+        const job=prev.deliveries.find(j=>j.id===input.jobId);
+        const stop=job?.stops.find(s=>!s.completed);
+        const batch=prev.batches.find(b=>b.id===stop?.batchId);
+        if (!job || !stop || !batch || evaluateBatchSpoilage(batch,refMs).status==='DO_NOT_SERVE') return prev;
+        const next=receiveCentrePortion(prev,input,new Date(refMs).toISOString());
+        if (next===prev) return prev;
+        accepted=true;
+        return {...next,
+          custodyEvents:appendCustodyEvent(prev.custodyEvents??[],{batchId:batch.id,jobId:job.id,timestamp:new Date(refMs).toISOString(),actor:stop.label,role:'centre',action:'Centre Receipt Confirmed',notes:'Confirmed receipt of '+(next.deliveries.find(j=>j.id===job.id)?.stops.find(s=>s.id===stop.id)?.servings??0)+' servings.'}),
+          logs:[makeLog('centre','Receipt Confirmed','Confirmed receipt for '+input.requestId,batch.id),...prev.logs].slice(0,120)};
       });
+      if (!accepted) {
+        pushToast({title:'Receipt not yet available',message:'Wait for the driver to complete pickup and safety checks and reach this shelter stop.',tone:'warning'});
+        return;
+      }
 
       pushToast({
         title: 'Receipt Confirmed',
@@ -3420,7 +3480,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
       const refMs = Date.now() + stateRef.current.simClockOffsetMinutes * 60000;
       setState((prev) => {
         const job = prev.deliveries.find((j) => j.id === jobId);
-        if (!job) return prev;
+        if (!job || job.status === 'Cancelled' || job.status === 'Delivered') return prev;
         const actorName =
           actorRole === 'driver'
             ? job.driverName

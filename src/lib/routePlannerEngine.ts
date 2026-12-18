@@ -403,6 +403,7 @@ export function solveShelterRoutePlan(params: {
       continue;
     }
 
+    if ((batch.stage === 'At hub' && batch.hubRecheck?.decision !== 'accepted') || (batch.directToHub && batch.stage !== 'At hub')) continue;
     const nowMetrics = evaluateBatchSpoilage(batch, referenceTimeMs, 0);
     if (nowMetrics.status === 'DO_NOT_SERVE' || nowMetrics.dangerMinutes >= 240) {
       continue;

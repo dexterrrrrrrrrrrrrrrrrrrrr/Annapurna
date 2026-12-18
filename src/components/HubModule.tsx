@@ -180,7 +180,7 @@ export const HubModule: React.FC<HubModuleProps> = ({ onOpenTwin }) => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="min-w-0">
             <div className="text-[11px] text-[#6B7280] truncate">
-              {activeHub?.name} · {activeHub?.neighbourhood}
+              {activeHub?.name} · {activeHub?.neighbourhood} · {state.requests.filter(r=>r.areaId===activeAreaId && r.status!=='Delivered').reduce((n,r)=>n+Math.max(0,r.servingsNeeded-r.servingsAllocated),0)} {t.common.servings} {t.common.needed}
             </div>
             <h2 className="font-display text-lg md:text-xl font-bold text-[#2A2F38] leading-tight truncate">
               {t.hub.heading}

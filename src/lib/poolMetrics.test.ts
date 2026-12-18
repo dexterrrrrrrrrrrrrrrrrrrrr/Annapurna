@@ -90,7 +90,7 @@ test('selectPoolReadyBatches excludes DO_NOT_SERVE and sorts shortest safe windo
   const input: EnrichedPoolBatch[] = [
     { batch: makeBatch({ id: 'B-1' }), spoilage: makeSpoilage('SAFE', 140) },
     { batch: makeBatch({ id: 'B-2' }), spoilage: makeSpoilage('DO_NOT_SERVE', 0) },
-    { batch: makeBatch({ id: 'B-3', stage: 'At hub' }), spoilage: makeSpoilage('USE_NOW', 45) },
+    { batch: makeBatch({ id: 'B-3', stage: 'At hub',hubRecheck:{checkedAt:'2026-12-17T06:00:00Z',measuredTempC:65,visualOk:true,packagingOk:true,decision:'accepted',notes:'Test verified stock'} }), spoilage: makeSpoilage('USE_NOW', 45) },
     { batch: makeBatch({ id: 'B-4', stage: 'Expected' }), spoilage: makeSpoilage('SAFE', 120) },
   ];
 
@@ -162,7 +162,7 @@ test('filterPoolBatches filters by diet, urgent window, event venue, and search 
 test('summarizeAreaPoolBreakdown and previewAllocationCompatibility evaluate supply-demand and rule compatibility', () => {
   const pool: EnrichedPoolBatch[] = [
     {
-      batch: makeBatch({ id: 'B-1', diet: 'veg', confirmedServings: 40, allocatedServings: 10, stage: 'At hub' }),
+      batch: makeBatch({ id: 'B-1', diet: 'veg', confirmedServings: 40, allocatedServings: 10, stage: 'At hub',hubRecheck:{checkedAt:'2026-12-17T06:00:00Z',measuredTempC:65,visualOk:true,packagingOk:true,decision:'accepted',notes:'Test verified stock'} }),
       spoilage: makeSpoilage('SAFE', 120),
     },
     {
