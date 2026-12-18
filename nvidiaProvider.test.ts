@@ -43,3 +43,25 @@ test('NVIDIA API calls preserve JSON, image and speech contracts; graceful failu
     if(prior===undefined)delete process.env.NVIDIA_API_KEY; else process.env.NVIDIA_API_KEY=prior;
   }
 });
+test('Gemini image calls use only the Gemini key and validate structured output', async () => {
+  const prior=process.env.GEMINI_API_KEY, realFetch=global.fetch;
+  try {
+    process.env.GEMINI_API_KEY='mock-gemini-key';
+    global.fetch=async (input,init)=>{
+      assert.equal(String(input),'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent');
+      assert.equal(new Headers(init!.headers).get('x-goog-api-key'),'mock-gemini-key');
+      assert.equal(new Headers(init!.headers).get('Authorization'),null);
+      const body=JSON.parse(String(init!.body));
+      assert.deepEqual(body.contents[0].parts[1].inlineData,{mimeType:'image/png',data:'AAAA'});
+      assert.deepEqual(body.generationConfig.responseJsonSchema,schema);
+      return Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:'reasoning',thought:true},{text:'{"meals":12}'}]}}]});
+    };
+    const opts={system:'test',prompt:'test',schema,image:{mimeType:'image/png',base64:'AAAA'}};
+    assert.equal(await requestNvidiaJson(opts),'{"meals":12}');
+    global.fetch=async()=>new Response('no secrets in error',{status:429});
+    await assert.rejects(requestNvidiaJson(opts),/Gemini API rate limit/);
+  } finally {
+    global.fetch=realFetch;
+    if(prior===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=prior;
+  }
+});

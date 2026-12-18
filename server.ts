@@ -92,7 +92,7 @@ ${notes ? `Kitchen note: ${String(notes).slice(0, 300)}` : ''}`;
 
     if (!rawText) {
       return res.status(502).json({
-        error: 'NVIDIA returned an empty response. Please enter batch details manually.',
+        error: 'AI returned an empty response. Please enter batch details manually.',
       });
     }
 
@@ -216,7 +216,7 @@ ${notes ? `Kitchen context: ${String(notes).slice(0, 200)}` : ''}`;
 
     if (!rawText) {
       return res.status(502).json({
-        error: 'NVIDIA returned an empty bill extraction response.',
+        error: 'AI returned an empty bill extraction response.',
       });
     }
 
