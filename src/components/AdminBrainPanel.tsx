@@ -90,7 +90,8 @@ export const AdminBrainPanel: React.FC<AdminBrainPanelProps> = ({
         (b) =>
           b.areaId === state.activeAreaId &&
           (b.stage === 'At hub' || b.stage === 'Confirmed' || b.stage === 'Matched') &&
-          b.confirmedServings - b.allocatedServings > 0,
+          b.confirmedServings - b.allocatedServings > 0 &&
+          (b.stage === 'At hub' ? b.hubRecheck?.decision === 'accepted' : !b.directToHub),
       )
       .map((batch) => ({
         batch,

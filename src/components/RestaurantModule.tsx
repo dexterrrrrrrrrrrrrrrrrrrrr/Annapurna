@@ -635,7 +635,7 @@ export const RestaurantModule: React.FC<RestaurantModuleProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-[11px] text-[#6B7280] truncate">
-              {activeRest?.neighbourhood} · {t.common.closes} {activeRest?.closingTime ?? '22:00'}
+              {activeRest?.neighbourhood} · {t.common.closes} {activeRest?.closingTime ?? '22:00'} · {state.requests.filter(r=>r.areaId===activeRest?.areaId && r.status!=='Delivered').reduce((n,r)=>n+Math.max(0,r.servingsNeeded-r.servingsAllocated),0)} {t.common.servings} {t.common.needed}
             </div>
             <h2 className="font-display text-lg md:text-xl font-bold text-[#2A2F38] leading-tight">
               {t.restaurant.heading}

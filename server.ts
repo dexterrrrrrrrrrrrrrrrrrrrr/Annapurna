@@ -1,4 +1,5 @@
 import express from 'express';
+import { sharedOperationsHandler } from './sharedOperationsApi.ts';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -13,6 +14,8 @@ const __dirname = path.dirname(__filename);
 const app = express();
 app.use(express.json({ limit: '15mb' }));
 app.post('/api/kitchen-forecast', kitchenForecastHandler);
+app.get('/api/shared-operations',sharedOperationsHandler);
+app.put('/api/shared-operations',sharedOperationsHandler);
 
 app.post('/api/analyze-food', async (req, res) => {
   try {

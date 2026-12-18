@@ -244,7 +244,7 @@ test('solveShelterRoutePlan originates At hub batches directly from pickup-hub w
   const c2 = makeCentre('C-2', 'Karuna Ashram', 12.982, 77.652);
 
   const plan = solveShelterRoutePlan({
-    batches: [makeBatch({ id: 'B-HUB-1', stage: 'At hub', confirmedServings: 60 })],
+    batches: [makeBatch({ id: 'B-HUB-1', stage: 'At hub', hubRecheck: {checkedAt: '2026-12-17T06:00:00Z', measuredTempC:65, visualOk:true,packagingOk:true,decision:'accepted',notes:'Test verified stock'}, confirmedServings: 60 })],
     requests: [
       makeReq('REQ-1', c1, 30, 90),
       makeReq('REQ-2', c2, 30, 100),
@@ -381,7 +381,7 @@ test('solveShelterRoutePlan consolidates partially matched & At-hub batches with
       makeBatch({
         id: 'B-HUB',
         restaurantId: 'R-1',
-        stage: 'At hub',
+        stage: 'At hub', hubRecheck: {checkedAt: '2026-12-17T06:00:00Z', measuredTempC:65, visualOk:true,packagingOk:true,decision:'accepted',notes:'Test verified stock'},
         confirmedServings: 30,
         allocatedServings: 30,
       }),

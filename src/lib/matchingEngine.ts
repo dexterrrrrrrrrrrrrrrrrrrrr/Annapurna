@@ -108,6 +108,11 @@ export function evaluateHardRules(
     };
   }
 
+  if ((batch.stage === 'At hub' && batch.hubRecheck?.decision !== 'accepted') ||
+      (batch.directToHub && batch.stage !== 'At hub')) {
+    return {allowed:false,reason:'Waiting for verified hub intake.',routeMode:'via-hub',estimatedDistanceKm:0,estimatedArrivalMinutes:0,projectedDangerAtArrival:999,currentSafeTimeLeft:0};
+  }
+
   if (available <= 0) {
     return {
       allowed: false,
@@ -176,7 +181,7 @@ export function evaluateHardRules(
   }
 
   // Evaluate direct travel vs via-hub travel (Leg 1 + 12 min hub recheck + Leg 2)
-  const directTravel = estimateRoadTravel(restaurant.location, centre.location);
+  const directTravel = estimateRoadTravel(batch.stage === 'At hub' && hub ? hub.location : restaurant.location, centre.location);
   const directArrivalMin = directTravel.minutes + 8; // pickup + handover buffer
 
   let viaHubDistanceKm = directTravel.distanceKm;
@@ -386,7 +391,7 @@ export function runGreedySmartMatching(params: {
           hub,
           referenceTimeMs,
         );
-        if (!hardCheck.allowed) continue;
+        if (!hardCheck.allowed || hardCheck.estimatedArrivalMinutes > request.neededByMinutes) continue;
 
         const score = computeMatchScore(
           request,

@@ -22,7 +22,7 @@ import type {
 import { appendCustodyEvent } from '../lib/custodyChain';
 import { getSampleHistoryRows } from '../lib/kitchenForecast';
 
-const STORAGE_KEY = 'anna_seva_state_v3';
+import { STORAGE_KEY } from './operationalSync';
 
 export const BENGALURU_AREAS: AreaConfig[] = [
   {
@@ -2876,17 +2876,18 @@ export function loadPersistedState(): AnnaSevaState {
   }
 }
 
-export function savePersistedState(state: AnnaSevaState): void {
+export function savePersistedState(state: AnnaSevaState): boolean {
   try {
     window.localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
         ...state,
-        lastSavedAt: new Date().toISOString(),
+        lastSavedAt: state.lastSavedAt,
       }),
     );
+    return true;
   } catch {
-    // Ignore quota errors gracefully
+    return false;
   }
 }
 
