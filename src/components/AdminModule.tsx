@@ -29,7 +29,7 @@ import { AdminBrainPanel } from './AdminBrainPanel';
 
 interface AdminModuleProps {
   onOpenTwin: (batchId: string) => void;
-  onJumpToMap: () => void;
+  onJumpToMap: (dispatch?: boolean) => void;
 }
 
 type AdminSubPage =
@@ -366,7 +366,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
       {subPage === 'planner' && (
         <ShelterRoutePlannerPanel
           onOpenTwin={onOpenTwin}
-          onDispatched={onJumpToMap}
+          onDispatched={() => onJumpToMap(true)}
         />
       )}
 

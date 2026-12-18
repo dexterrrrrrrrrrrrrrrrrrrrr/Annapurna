@@ -156,6 +156,7 @@ export const DriverModule: React.FC<DriverModuleProps> = () => {
       }));
     } else {
       setScanErrorMap((prev) => ({ ...prev, [jobId]: '' }));
+      setQrInputMap(prev => { const next = {...prev}; delete next[jobId]; return next; });
       setTempMap((prev) => ({ ...prev, [jobId]: '' }));
       setNoteMap((prev) => ({ ...prev, [jobId]: '' }));
       setPhotoMap((prev) => ({ ...prev, [jobId]: '' }));
@@ -540,9 +541,9 @@ export const DriverModule: React.FC<DriverModuleProps> = () => {
             </div>
           ) : (
             visibleRouteJobs.map((job) => {
-              const batch = state.batches.find((b) => b.id === job.batchId);
-              const sp = batch ? evaluateBatchSpoilage(batch, referenceTimeMs) : null;
               const nextStop = job.stops.find((s) => !s.completed);
+              const batch = state.batches.find((b) => b.id === (nextStop?.batchId ?? job.batchId));
+              const sp = batch ? evaluateBatchSpoilage(batch, referenceTimeMs) : null;
               const scanErr = scanErrorMap[job.id];
               const etaLeftMin = Math.max(
                 1,
@@ -673,7 +674,7 @@ export const DriverModule: React.FC<DriverModuleProps> = () => {
                     <div className="pt-4 border-t border-[#EAE6DD] space-y-3">
                       <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                         <div className="flex items-center gap-3 shrink-0">
-                          <QrCodeBox value={job.batchId} size={56} />
+                          <QrCodeBox value={nextStop.batchId} size={56} />
                           <div className="space-y-1 text-xs">
                             <div className="font-semibold text-[#154334]">
                               {nextStop.kind === 'pickup-restaurant'
@@ -686,7 +687,7 @@ export const DriverModule: React.FC<DriverModuleProps> = () => {
                                 onClick={() =>
                                   cameraJobId === job.id
                                     ? stopCamera()
-                                    : startCameraQrScan(job.id, job.batchId)
+                                    : startCameraQrScan(job.id, nextStop.batchId)
                                 }
                                 className="font-semibold text-[#154334] hover:underline inline-flex items-center gap-1 cursor-pointer"
                               >
@@ -703,7 +704,7 @@ export const DriverModule: React.FC<DriverModuleProps> = () => {
                                   onChange={(e) => {
                                     handleQrImageFile(
                                       job.id,
-                                      job.batchId,
+                                      nextStop.batchId,
                                       e.target.files?.[0],
                                     );
                                     e.target.value = '';
@@ -717,7 +718,7 @@ export const DriverModule: React.FC<DriverModuleProps> = () => {
                         <div className="flex-1 flex flex-wrap sm:flex-nowrap gap-2">
                           <input
                             type="text"
-                            value={qrInputMap[job.id] ?? job.batchId}
+                            value={qrInputMap[job.id] ?? nextStop.batchId}
                             onChange={(e) =>
                               setQrInputMap((prev) => ({
                                 ...prev,
@@ -725,12 +726,12 @@ export const DriverModule: React.FC<DriverModuleProps> = () => {
                               }))
                             }
                             aria-label="Batch QR code"
-                            placeholder={`${job.batchId} or AS1...`}
+                            placeholder={`${nextStop.batchId} or AS1...`}
                             className="flex-1 min-w-[140px] min-h-[40px] px-3 py-2 rounded-lg border border-[#EAE6DD] bg-[#FAF8F3] font-mono text-xs text-[#2A2F38]"
                           />
                           <button
                             type="button"
-                            onClick={() => handleScanStop(job.id, job.batchId)}
+                            onClick={() => handleScanStop(job.id, nextStop.batchId)}
                             className="min-h-[40px] px-4 py-2 rounded-lg bg-[#154334] hover:bg-[#0E3125] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
                           >
                             {nextStop.kind === 'pickup-restaurant'

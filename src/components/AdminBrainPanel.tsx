@@ -51,7 +51,7 @@ import { StatusIndicator } from './StatusIndicator';
 
 interface AdminBrainPanelProps {
   onOpenTwin: (batchId: string) => void;
-  onJumpToMap: () => void;
+  onJumpToMap: (dispatch?: boolean) => void;
   onOpenRoutePlanner: () => void;
 }
 
@@ -714,6 +714,7 @@ export const AdminBrainPanel: React.FC<AdminBrainPanelProps> = ({
 
   const handleConfirmAiProposal = () => {
     if (!aiProposal) return;
+    setAiError('');
     const result = executeAdminBrainPlan({
       allocations: aiProposal.allocations,
       kitchenRequests: aiProposal.kitchenRequests,
@@ -721,7 +722,9 @@ export const AdminBrainPanel: React.FC<AdminBrainPanelProps> = ({
     });
     if (result.allocationsExecuted > 0 || result.kitchenRequestsSent > 0) {
       setAiProposal(null);
+      if (result.allocationsExecuted > 0 && result.skippedReasons.length === 0) onJumpToMap(true);
     }
+    if (result.skippedReasons.length) setAiError(result.skippedReasons.join(' '));
   };
 
   const handleManualAllocateSubmit = (e: React.FormEvent) => {
@@ -835,7 +838,7 @@ export const AdminBrainPanel: React.FC<AdminBrainPanelProps> = ({
             <span className="text-[#D4CFC4]">·</span>
             <button
               type="button"
-              onClick={onJumpToMap}
+              onClick={() => onJumpToMap()}
               className="text-[11px] font-semibold text-[#139A78] hover:underline inline-flex items-center gap-1 cursor-pointer"
             >
               <MapIcon className="w-3 h-3" />

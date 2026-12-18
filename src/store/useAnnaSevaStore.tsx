@@ -45,9 +45,10 @@ import {
   runGreedySmartMatching,
 } from '../lib/matchingEngine';
 import { appendCustodyEvent } from '../lib/custodyChain';
-import type { RoutePlanResult } from '../lib/routePlannerEngine';
+import { canReoptimizeMatchedBatch, type RoutePlanResult } from '../lib/routePlannerEngine';
 import { verifySignedBillQr } from '../lib/billQrEngine';
 import { getSampleHistoryRows } from '../lib/kitchenForecast';
+import { mergeKitchenHistory } from '../lib/kitchenHistory';
 import {
   buildIntakeReply,
   getIntakeQuestion,
@@ -585,7 +586,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
           if (job.status === 'Delivered' || job.status === 'Cancelled') return job;
 
           // Cancel active delivery if its batch expired!
-          if (expiredBatchIds.has(job.batchId)) {
+          if (expiredBatchIds.has(job.batchId) || job.stops.some(s => !s.completed && expiredBatchIds.has(s.batchId))) {
             changed = true;
             const drv = nextDrivers.find((d) => d.id === job.driverId);
             if (drv) drv.status = 'Available';
@@ -2144,7 +2145,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
         const rest = prev.restaurants.find((r) => r.id === batch.restaurantId);
         const centre = prev.centres.find((c) => c.id === req.centreId);
         const hub = prev.hubs.find((h) => h.areaId === batch.areaId) ?? prev.hubs[0];
-        if (!rest || !centre) return;
+        if (!rest || !centre) { skippedReasons.push('Missing kitchen or shelter for ' + prop.batchId); return; }
 
         const avail = Math.max(0, batch.confirmedServings - batch.allocatedServings);
         const need = Math.max(0, req.servingsNeeded - req.servingsAllocated);
@@ -2210,6 +2211,8 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
           projDanger = dMetrics.dangerMinutes;
         }
 
+        if (!nextDrivers.length) { skippedReasons.push(batch.id + ': no delivery partners available.'); return; }
+        if (estArrivalMin > req.neededByMinutes || req.status === 'Delivered') { skippedReasons.push(batch.id + ': request closed or arrival window exceeded.'); return; }
         batch.allocatedServings += take;
         if (batch.stage === 'Confirmed') {
           batch.stage = 'Matched';
@@ -2291,7 +2294,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
 
       selectedKReqs.forEach((kr, idx) => {
         const rest = prev.restaurants.find((r) => r.id === kr.restaurantId);
-        if (!rest) return;
+        if (!rest) { skippedReasons.push(kr.restaurantId + ': kitchen missing.'); return; }
         const targetReq = kr.targetRequestId
           ? prev.requests.find((r) => r.id === kr.targetRequestId)
           : undefined;
@@ -2333,17 +2336,19 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       if (allocationsExecuted > 0 || kitchenRequestsSent > 0) {
-        setState((curr) => ({
-          ...curr,
+        const next = {
+          ...prev,
           batches: nextBatches,
           requests: nextRequests,
           drivers: nextDrivers,
-          matches: [...newMatches, ...curr.matches],
-          deliveries: [...newJobs, ...curr.deliveries],
-          kitchenRequests: [...newKitchenRequests, ...(curr.kitchenRequests ?? [])],
+          matches: [...newMatches, ...prev.matches],
+          deliveries: [...newJobs, ...prev.deliveries],
+          kitchenRequests: [...newKitchenRequests, ...(prev.kitchenRequests ?? [])],
           custodyEvents: nextCustody,
-          logs: [...newLogs, ...curr.logs].slice(0, 120),
-        }));
+          logs: [...newLogs, ...prev.logs].slice(0, 120),
+        };
+        stateRef.current = next;
+        setState(next);
 
         pushToast({
           title: 'Admin Plan Confirmed & Executed',
@@ -2376,7 +2381,8 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
       let routesDispatched = 0;
       let matchesCreated = 0;
 
-      setState((prev) => {
+      const prev = stateRef.current;
+      const applyPlan = (): AnnaSevaState => {
         const refMs = nowMs + prev.simClockOffsetMinutes * 60000;
         const nextBatches = prev.batches.map((b) => ({ ...b }));
         const nextRequests = prev.requests.map((r) => ({ ...r }));
@@ -2398,6 +2404,12 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
         );
 
         if (supersededSet.size > 0) {
+          for (const bid of supersededSet) {
+            const b = nextBatches.find(x => x.id === bid);
+            const queued = nextDeliveries.filter(j => j.batchId === bid && j.status !== 'Cancelled');
+            if (!b || !canReoptimizeMatchedBatch(bid, nextDeliveries) || queued.reduce((n,j)=>n+j.servings,0) !== b.allocatedServings ||
+                plan.routes.some(r => !targetRoutes.includes(r) && r.allocations.some(a=>a.batchId===bid))) return prev;
+          }
           const canceledJobIds = new Set<string>();
           nextDeliveries = nextDeliveries.map((job) => {
             const touchesSuperseded =
@@ -2419,7 +2431,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
                       req.servingsReceived,
                       req.servingsAllocated - (stop.servings ?? job.servings),
                     );
-                    req.status = req.servingsAllocated > 0 ? 'Partially Matched' : 'Open';
+                    req.status = req.servingsAllocated >= req.servingsNeeded ? 'Matched' : req.servingsAllocated > 0 ? 'Partially Matched' : 'Open';
                   }
                 }
               } else if (job.requestId) {
@@ -2429,7 +2441,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
                     req.servingsReceived,
                     req.servingsAllocated - job.servings,
                   );
-                  req.status = req.servingsAllocated > 0 ? 'Partially Matched' : 'Open';
+                  req.status = req.servingsAllocated >= req.servingsNeeded ? 'Matched' : req.servingsAllocated > 0 ? 'Partially Matched' : 'Open';
                 }
               }
               return {
@@ -2456,6 +2468,20 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
           }
         }
 
+        // Validate the complete selected plan before committing. Never cancel old jobs on a failed dispatch.
+        for (const route of targetRoutes) {
+          if (!nextDrivers.some(d => d.id === route.driverId)) return prev;
+          for (const alloc of route.allocations) {
+            const batch = nextBatches.find(b => b.id === alloc.batchId);
+            const req = nextRequests.find(r => r.id === alloc.requestId);
+            const rest = batch && prev.restaurants.find(r => r.id === batch.restaurantId);
+            const centre = req && prev.centres.find(c => c.id === req.centreId);
+            if (!batch || !req || !rest || !centre || req.status === 'Delivered') return prev;
+            const hard = evaluateHardRules(batch, req, rest, centre, prev.hubs.find(h => h.areaId === batch.areaId), refMs);
+            const arrival = evaluateBatchSpoilage(batch, refMs, alloc.estimatedArrivalMinutes);
+            if (!hard.allowed || arrival.status === 'DO_NOT_SERVE' || arrival.dangerMinutes >= 240 || alloc.estimatedArrivalMinutes > req.neededByMinutes) return prev;
+          }
+        }
         targetRoutes.forEach((route, rIdx) => {
           const validAllocs: AllocationMatch[] = [];
           for (const alloc of route.allocations) {
@@ -2498,7 +2524,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
             .filter((s) => s.kind === 'dropoff-centre')
             .map((s) => s.label.replace(/^Drop · /, ''));
 
-          const jobId = `JOB-VRP-${String(prev.deliveries.length + newJobs.length + 101)}-${rIdx + 1}`;
+          const jobId = `JOB-VRP-${nowMs}-${rIdx + 1}`;
           const jobStops: DeliveryStop[] = dropStops.map((s, sIdx) => ({
             id: `STOP-${jobId}-${sIdx + 1}`,
             kind: s.kind,
@@ -2548,7 +2574,8 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
           const drv = nextDrivers.find((d) => d.id === route.driverId);
           if (drv && drv.status === 'Available') drv.status = 'Alerted';
 
-          const primaryBatch = nextBatches.find((b) => b.id === route.batchId);
+          for (const bid of involvedBatches) {
+          const primaryBatch = nextBatches.find((b) => b.id === bid);
           if (primaryBatch) {
             primaryBatch.history = [
               ...primaryBatch.history,
@@ -2562,7 +2589,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
           }
 
           nextCustody = appendCustodyEvent(nextCustody, {
-            batchId: route.batchId,
+            batchId: bid,
             jobId,
             timestamp: new Date(refMs).toISOString(),
             actor: 'VRP Route Planner',
@@ -2571,6 +2598,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
             notes: `${totalRouteServings} servings across ${involvedBatches.length} batch(es) -> ${centreStopNames.join(' -> ')} (${route.optimizedDistanceKm} km).`,
           });
 
+          }
           newLogs.push(
             makeLog(
               'admin',
@@ -2581,7 +2609,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
           );
         });
 
-        if (newJobs.length === 0) return prev;
+        if (newJobs.length !== targetRoutes.length || matchesCreated !== targetRoutes.reduce((n,r) => n+r.allocations.length, 0) || newMatches.reduce((n,m)=>n+m.servings,0) !== targetRoutes.reduce((n,r)=>n+r.totalServings,0)) return prev;
 
         return {
           ...prev,
@@ -2593,7 +2621,14 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
           deliveries: [...newJobs, ...nextDeliveries],
           logs: [...newLogs, ...prev.logs].slice(0, 120),
         };
-      });
+      };
+      const next = applyPlan();
+      if (next === prev) {
+        pushToast({title: 'Dispatch not applied', message: 'Stock, route safety or demand changed. Review the current plan and retry.', tone: 'warning'});
+        return { routesDispatched: 0, matchesCreated: 0 };
+      }
+      stateRef.current = next;
+      setState(next);
 
       if (routesDispatched > 0) {
         pushToast({
@@ -2739,8 +2774,12 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
       const refMs = Date.now() + prev.simClockOffsetMinutes * 60000;
       const job = prev.deliveries.find((j) => j.id === jobId);
       if (!job) return { ok: false, error: 'Delivery job not found.' };
+      if (job.status === 'Awaiting Driver' || job.status === 'At Hub' || job.status === 'Cancelled') return { ok: false, error: 'Accept the dispatch or complete the hub safety recheck first.' };
 
-      const batch = prev.batches.find((b) => b.id === job.batchId);
+      const activeStopIdx = job.stops.findIndex(s => !s.completed);
+      if (activeStopIdx === -1) return { ok: false, error: 'All stops already completed.' };
+      const stop = job.stops[activeStopIdx];
+      const batch = prev.batches.find((b) => b.id === stop.batchId);
       if (!batch) return { ok: false, error: 'Batch not found.' };
 
       // Safety guard: never allow expired food to be picked up or delivered!
@@ -2773,10 +2812,10 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
         };
       }
 
-      if (qrVerification.batchId.toUpperCase() !== job.batchId.toUpperCase()) {
+      if (qrVerification.batchId.toUpperCase() !== stop.batchId.toUpperCase()) {
         return {
           ok: false,
-          error: `QR mismatch: scanned "${qrVerification.batchId}", expected "${job.batchId}".`,
+          error: `QR mismatch: scanned "${qrVerification.batchId}", expected "${stop.batchId}".`,
         };
       }
 
@@ -2785,9 +2824,6 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
           ? `Signed Bill QR (${qrVerification.payload.billNo} · HMAC ok) `
           : '';
 
-      const activeStopIdx = job.stops.findIndex((s) => !s.completed);
-      if (activeStopIdx === -1) return { ok: false, error: 'All stops already completed.' };
-      const stop = job.stops[activeStopIdx];
 
       setState((curr) => {
         const updatedStops = job.stops.map((s, idx) =>
@@ -2850,6 +2886,8 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
             const startMs = job.startedAt ? new Date(job.startedAt).getTime() : refMs - 22 * 60000;
             actualDurationMinutes = Math.max(8, Math.round((refMs - startMs) / 60000));
           }
+          const pendingForBatch = updatedStops.some(s => s.kind === 'dropoff-centre' && s.batchId === stop.batchId && !s.completed);
+          nextBatchStage = pendingForBatch ? 'Out for delivery' : 'Delivered';
         }
 
         const tempNote =
@@ -2858,13 +2896,13 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
             : '';
         const extraNote = evidence?.handoffNotes ? ` · ${evidence.handoffNotes}` : '';
         const nextCustody = appendCustodyEvent(curr.custodyEvents ?? [], {
-          batchId: job.batchId,
+          batchId: stop.batchId,
           jobId: job.id,
           timestamp: new Date(refMs).toISOString(),
           actor: job.driverName,
           role: 'driver',
           action: stop.kind === 'dropoff-centre' ? 'Drop-Off QR Handover' : 'Pickup / Stop QR Verified',
-          notes: `${signedPrefix}QR ${job.batchId} verified at ${stop.label}${tempNote}${extraNote}`,
+          notes: `${signedPrefix}QR ${stop.batchId} verified at ${stop.label}${tempNote}${extraNote}`,
           tempC: evidence?.measuredTempC,
           photoDataUrl: evidence?.photoDataUrl,
         });
@@ -2903,7 +2941,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
               : j,
           ),
           batches: curr.batches.map((b) =>
-            b.id === job.batchId
+            b.id === stop.batchId
               ? {
                   ...b,
                   stage: nextBatchStage,
@@ -2913,7 +2951,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
                       timestamp: new Date(refMs).toISOString(),
                       stage: nextBatchStage,
                       actor: job.driverName,
-                      note: `QR ${job.batchId} verified at ${stop.label}.${tempNote}${extraNote}`,
+                      note: `QR ${stop.batchId} verified at ${stop.label}.${tempNote}${extraNote}`,
                     },
                   ],
                 }
@@ -2929,15 +2967,15 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
             return {
               ...r,
               servingsReceived: Math.min(r.servingsNeeded, r.servingsReceived + stopServings),
-              status: 'Delivered',
+              status: r.servingsReceived + stopServings >= r.servingsNeeded ? 'Delivered' : r.servingsAllocated >= r.servingsNeeded ? 'Matched' : 'Partially Matched',
             };
           }),
           logs: [
             makeLog(
               'driver',
               stop.kind === 'dropoff-centre' ? 'Delivery Completed' : 'Stop Verified (QR)',
-              `${job.driverName} verified QR ${job.batchId} at ${stop.label} -> ${nextBatchStage}.${tempNote}`,
-              job.batchId,
+              `${job.driverName} verified QR ${stop.batchId} at ${stop.label} -> ${nextBatchStage}.${tempNote}`,
+              stop.batchId,
             ),
             ...curr.logs,
           ],
@@ -2945,7 +2983,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
       });
 
       pushToast({
-        title: `QR Verified · ${job.batchId}`,
+        title: `QR Verified · ${stop.batchId}`,
         message: `${stop.label} completed.`,
         tone: 'success',
       });
@@ -3497,11 +3535,7 @@ export const AnnaSevaProvider: React.FC<{ children: React.ReactNode }> = ({
   const importKitchenHistory = useCallback(
     (restaurantId: string, rows: KitchenHistoryRow[], replace = false) => {
       setState((prev) => {
-        const current = replace ? [] : (prev.kitchenHistory?.[restaurantId] ?? []);
-        const byDay = new Map<string, KitchenHistoryRow>();
-        current.forEach((r) => byDay.set(r.day, r));
-        rows.forEach((r) => byDay.set(r.day, r));
-        const merged = Array.from(byDay.values()).sort((a, b) => a.day.localeCompare(b.day));
+        const merged = mergeKitchenHistory(prev.kitchenHistory?.[restaurantId] ?? [], rows, replace);
         return {
           ...prev,
           kitchenHistory: {

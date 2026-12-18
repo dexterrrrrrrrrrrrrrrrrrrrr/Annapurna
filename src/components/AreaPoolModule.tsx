@@ -36,7 +36,7 @@ import { ShelterRoutePlannerPanel } from './ShelterRoutePlannerPanel';
 
 interface AreaPoolModuleProps {
   onOpenTwin: (batchId: string) => void;
-  onOpenMap?: () => void;
+  onOpenMap?: (dispatch?: boolean) => void;
 }
 
 type PoolSubPage = 'pool' | 'planner' | 'allocate';
@@ -283,7 +283,7 @@ export const AreaPoolModule: React.FC<AreaPoolModuleProps> = ({
             {onOpenMap && (
               <button
                 type="button"
-                onClick={onOpenMap}
+                onClick={() => onOpenMap()}
                 className="min-h-[38px] px-3 py-1 rounded-lg border border-[#EAE6DD] bg-white hover:bg-[#FAF8F3] text-xs font-semibold text-[#154334] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <MapIcon className="w-3.5 h-3.5 text-[#139A78]" />
@@ -545,7 +545,7 @@ export const AreaPoolModule: React.FC<AreaPoolModuleProps> = ({
           areaId={state.activeAreaId}
           onOpenTwin={onOpenTwin}
           onOpenMap={onOpenMap}
-          onDispatched={() => setSubPage('pool')}
+          onDispatched={() => onOpenMap ? onOpenMap(true) : setSubPage('pool')}
         />
       )}
 

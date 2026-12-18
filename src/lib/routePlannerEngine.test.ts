@@ -489,3 +489,26 @@ test('solveShelterRoutePlan consolidates partially matched & At-hub batches with
   assert.equal(plan.summary.sheltersCovered, 2);
 });
 
+
+test('multi-stop manifest preserves per-batch drop quantities and never invents a driver', () => {
+  const rest = makeRestaurant();
+  const c1 = makeCentre('C-1', 'Shelter one', 12.974, 77.645);
+  const c2 = makeCentre('C-2', 'Shelter two', 12.981, 77.651);
+  const params = {
+    batches:[makeBatch({id:'B-1',confirmedServings:40}),makeBatch({id:'B-2',confirmedServings:40})],
+    requests:[makeReq('REQ-1',c1,50),makeReq('REQ-2',c2,30)],
+    restaurants:[rest],centres:[c1,c2],hubs:[HUB],drivers:DRIVERS,referenceTimeMs:REF_MS,
+    options:{areaId:'indiranagar',objective:'balanced' as const,maxStopsPerRoute:4,vehicleCapacityServings:120}
+  };
+  const plan=solveShelterRoutePlan(params);
+  assert.ok(plan.routes.length > 0);
+  for (const route of plan.routes) {
+    for (const alloc of route.allocations) {
+      assert.ok(route.stops.some(s=>s.kind==='dropoff-centre' && s.batchId===alloc.batchId && s.requestId===alloc.requestId && s.servings===alloc.servings));
+    }
+    for (const pickup of route.stops.filter(s=>s.kind==='pickup-restaurant'||s.kind==='pickup-hub')) {
+      assert.equal(pickup.servings,route.allocations.filter(a=>a.batchId===pickup.batchId).reduce((n,a)=>n+a.servings,0));
+    }
+  }
+  assert.equal(solveShelterRoutePlan({...params,drivers:[]}).routes.length,0);
+});
