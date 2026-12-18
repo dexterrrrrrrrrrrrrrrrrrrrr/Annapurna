@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { kitchenForecastHandler } from './ml/forecastService.ts';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { requestNvidiaJson, synthesizeNvidiaSpeech } from './nvidiaProvider.ts';
 
 dotenv.config();
 
@@ -13,41 +13,6 @@ const __dirname = path.dirname(__filename);
 const app = express();
 app.use(express.json({ limit: '15mb' }));
 app.post('/api/kitchen-forecast', kitchenForecastHandler);
-
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-let cachedAudioAi: GoogleGenAI | null = null;
-function getAudioAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
-  }
-  if (!cachedAudioAi) {
-    cachedAudioAi = new GoogleGenAI({
-      apiKey,
-      apiVersion: 'v1beta',
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-  }
-  return cachedAudioAi;
-}
 
 app.post('/api/analyze-food', async (req, res) => {
   try {
@@ -71,7 +36,6 @@ app.post('/api/analyze-food', async (req, res) => {
         ? mimeType
         : 'image/jpeg';
 
-    const ai = getGeminiClient();
 
     const promptText = `Analyze this surplus restaurant food photo from Bengaluru for Annapurna.
 Identify:
@@ -84,48 +48,35 @@ Identify:
 CRITICAL SAFETY RULE: You MUST NEVER declare food safe or unsafe to eat based on a photograph. Safety is determined strictly by cooked time, temperature, and sensor telemetry.
 ${notes ? `Kitchen note: ${String(notes).slice(0, 300)}` : ''}`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: safeMime,
-              data: cleanBase64,
-            },
-          },
-          { text: promptText },
-        ],
-      },
-      config: {
-        systemInstruction:
-          'You are a careful food-rescue intake assistant for Bengaluru kitchens. You return structured JSON describing visible dishes, veg/non-veg guess, estimated servings, visible packaging or presentation concerns, and confidence. You NEVER claim food is microbiologically safe from a photo.',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
+    const rawText = await requestNvidiaJson({
+      system: 'You are a careful food-rescue intake assistant for Bengaluru kitchens. You return structured JSON describing visible dishes, veg/non-veg guess, estimated servings, visible packaging or presentation concerns, and confidence. You NEVER claim food is microbiologically safe from a photo.',
+      prompt: promptText,
+      image: { mimeType: safeMime, base64: cleanBase64 },
+      schema: {
+          type: 'object',
           properties: {
             dishes: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
+              type: 'array',
+              items: { type: 'string' },
               description: 'List of visible dishes identified in the photo.',
             },
             dietGuess: {
-              type: Type.STRING,
+              type: 'string',
               description: 'One of: veg, non-veg, mixed',
+              enum: ['veg', 'non-veg', 'mixed'],
             },
             estimatedServings: {
-              type: Type.INTEGER,
+              type: 'integer',
               description: 'Estimated number of people this food can serve.',
             },
             visibleConcerns: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
+              type: 'array',
+              items: { type: 'string' },
               description:
                 'Strictly visual concerns observed (e.g., uncovered tray, condensation, surface drying). Never state that food is safe.',
             },
             confidence: {
-              type: Type.INTEGER,
+              type: 'integer',
               description: 'Confidence score from 0 to 100.',
             },
           },
@@ -137,13 +88,11 @@ ${notes ? `Kitchen note: ${String(notes).slice(0, 300)}` : ''}`;
             'confidence',
           ],
         },
-      },
     });
 
-    const rawText = (response.text ?? '').trim();
     if (!rawText) {
       return res.status(502).json({
-        error: 'Gemini returned an empty response. Please enter batch details manually.',
+        error: 'NVIDIA returned an empty response. Please enter batch details manually.',
       });
     }
 
@@ -204,7 +153,6 @@ app.post('/api/analyze-bill', async (req, res) => {
         ? mimeType
         : 'image/png';
 
-    const ai = getGeminiClient();
 
     const promptText = `Extract structured line items and GST/tax metadata from this Indian restaurant POS bill, KOT slip, or catering challan for Annapurna surplus food transfer.
 Return:
@@ -220,27 +168,11 @@ Return:
 10. confidence (0-100)
 ${notes ? `Kitchen context: ${String(notes).slice(0, 200)}` : ''}`;
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-4-hydrogen',
-      system_instruction:
-        'You are a precise Indian restaurant POS bill & KOT OCR extractor. Parse printed or handwritten thermal slips into structured JSON with accurate dish quantities and INR values.',
-      input: [
-        {
-          type: 'image',
-          mime_type: safeMime,
-          data: cleanBase64,
-        },
-        {
-          type: 'text',
-          text: promptText,
-        },
-      ],
-      generation_config: { thinking_level: 'low' },
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
+    const rawText = await requestNvidiaJson({
+      system: 'You are a precise Indian restaurant POS bill & KOT OCR extractor. Parse printed or handwritten thermal slips into structured JSON with accurate dish quantities and INR values.',
+      prompt: promptText,
+      image: { mimeType: safeMime, base64: cleanBase64 },
+      schema: {
           type: 'object',
           properties: {
             billNumber: { type: 'string' },
@@ -265,7 +197,7 @@ ${notes ? `Kitchen context: ${String(notes).slice(0, 200)}` : ''}`;
             subtotalInr: { type: 'number' },
             taxInr: { type: 'number' },
             grandTotalInr: { type: 'number' },
-            dietGuess: { type: 'string' },
+            dietGuess: { type: 'string', enum: ['veg', 'non-veg', 'mixed'] },
             foodCategoryGuess: { type: 'string' },
             confidence: { type: 'integer' },
           },
@@ -280,13 +212,11 @@ ${notes ? `Kitchen context: ${String(notes).slice(0, 200)}` : ''}`;
             'confidence',
           ],
         },
-      },
     });
 
-    const rawText = (interaction.output_text ?? '').trim();
     if (!rawText) {
       return res.status(502).json({
-        error: 'Gemini returned an empty bill extraction response.',
+        error: 'NVIDIA returned an empty bill extraction response.',
       });
     }
 
@@ -355,53 +285,7 @@ app.post('/api/voice-assistant/tts', async (req, res) => {
     if (!cleanText) {
       return res.status(400).json({ error: 'Text is required for speech synthesis.' });
     }
-    const audioAi = getAudioAiClient();
-    const langCode = language === 'hi' ? 'hi-IN' : language === 'kn' ? 'kn-IN' : 'en-IN';
-    const stylePrompt =
-      language === 'hi'
-        ? 'Warm, respectful, encouraging Indian kitchen assistant speaking natural Hindi with Bengaluru hospitality tone'
-        : language === 'kn'
-          ? 'Warm, respectful, friendly Bengaluru Kannada kitchen assistant speaking natural everyday Kannada'
-          : 'Warm, respectful Indian English tone like a helpful Bengaluru food-rescue coordinator';
-
-    const interaction = await audioAi.interactions.create({
-      model: 'gemini-3.8-flash-lite-tts',
-      input: [
-        {
-          type: 'text',
-          text: cleanText,
-          annotations: [
-            {
-              type: 'speech_metadata',
-              style: stylePrompt,
-            },
-          ],
-        },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [
-          {
-            language: langCode,
-            voice: 'Kore',
-          },
-        ],
-      },
-      store: false,
-    });
-
-    const audio = interaction.output_audio;
-    if (!audio?.data) {
-      return res.status(502).json({
-        error: 'TTS returned no audio payload.',
-        fallbackToBrowserTts: true,
-      });
-    }
-
-    return res.json({
-      audioBase64: audio.data,
-      mimeType: audio.mime_type || 'audio/wav',
-    });
+    return res.json(await synthesizeNvidiaSpeech(cleanText, language));
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'TTS unavailable.';
     console.warn('[/api/voice-assistant/tts] fallback:', message);
@@ -424,7 +308,6 @@ app.post('/api/voice-assistant/parse', async (req, res) => {
     if (!text) {
       return res.status(400).json({ error: 'Utterance is required.' });
     }
-    const ai = getAudioAiClient();
     const langName =
       language === 'hi'
         ? 'Hindi (warm respectful Indian tone, Devanagari script)'
@@ -432,9 +315,8 @@ app.post('/api/voice-assistant/parse', async (req, res) => {
           ? 'Kannada (warm respectful Bengaluru Kannada tone, Kannada script)'
           : 'Indian English (warm Bengaluru tone)';
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-4-hydrogen',
-      system_instruction: `You are Annapurna's warm, friendly Indian kitchen voice assistant talking to a restaurant owner in ${langName}.
+    const raw = await requestNvidiaJson({
+      system: `You are Annapurna's warm, friendly Indian kitchen voice assistant talking to a restaurant owner in ${langName}.
 Today's date is ${todayIso || new Date().toISOString().slice(0, 10)}.
 Extract any daily kitchen log fields from what the chef/owner spoke (which may be in spoken Kannada, Kanglish, Hindi, Hinglish, or English).
 Fields:
@@ -450,12 +332,8 @@ Current draft state: ${JSON.stringify(draft ?? {})}.
 Return JSON with:
 1. "updates": only fields newly mentioned or clarified (omit unknown fields).
 2. "reply": short, natural 1-2 sentence spoken response in ${langName} confirming what was understood and politely asking for the NEXT missing field (or confirming all 7 fields are ready to save). Keep it conversational like talking on a call with an Indian chef.`,
-      input: text,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
+      prompt: text,
+      schema: {
           type: 'object',
           properties: {
             updates: {
@@ -474,10 +352,8 @@ Return JSON with:
           },
           required: ['updates', 'reply'],
         },
-      },
     });
 
-    const raw = (interaction.output_text ?? '').trim();
     const parsed = JSON.parse(raw || '{}') as {
       updates?: Record<string, unknown>;
       reply?: string;
@@ -875,7 +751,6 @@ app.post('/api/admin-brain/plan', async (req, res) => {
       }
     }
 
-    const ai = getGeminiClient();
 
     const promptText = `You are the Central AI Food Allocation & Route Planning Brain for Annapurna in ${areaLabel || 'Bengaluru'}.
 Autonomously solve all operational complexity across 6 platform parameters and produce a complete dispatch + multi-leg route plan for the human Admin to review and confirm.
@@ -927,17 +802,10 @@ ${JSON.stringify(kitchens ?? [])}
 DRIVERS:
 ${JSON.stringify(drivers ?? [])}`;
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-4-hydrogen',
-      system_instruction:
-        'You are the Annapurna Central 6-Parameter Allocation & Route Brain. Return strictly valid JSON matching the schema with explicit routeSteps, climateAndSafetyNote, and parameterFactors for final Admin confirmation.',
-      input: promptText,
-      generation_config: { thinking_level: 'low' },
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
+    const rawText = await requestNvidiaJson({
+      system: 'You are the Annapurna Central 6-Parameter Allocation & Route Brain. Return strictly valid JSON matching the schema with explicit routeSteps, climateAndSafetyNote, and parameterFactors for final Admin confirmation.',
+      prompt: promptText,
+      schema: {
           type: 'object',
           properties: {
             strategySummary: { type: 'string' },
@@ -1013,10 +881,9 @@ ${JSON.stringify(drivers ?? [])}`;
             'kitchenRequests',
           ],
         },
-      },
+      maxTokens: 8192,
     });
 
-    const rawText = (interaction.output_text ?? '').trim();
     if (!rawText) {
       return res.status(502).json({
         error: 'AI Allocation Brain returned an empty plan. Retry or use Manual Control.',
