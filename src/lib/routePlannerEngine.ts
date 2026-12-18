@@ -350,18 +350,15 @@ function pickNearestAvailableDriver(params: {
   };
 }
 
-function canReoptimizeMatchedBatch(
-  batchId: string,
-  deliveries: DeliveryJob[] | undefined,
-): boolean {
-  if (!deliveries) return true;
-  return !deliveries.some(
-    (j) =>
-      (j.batchId === batchId || j.stops.some((s) => s.batchId === batchId)) &&
-      (j.status === 'Picked Up' ||
-        j.status === 'Out for Delivery' ||
-        j.status === 'Delivered'),
-  );
+// Only re-plan fully queued, single-batch jobs; do not refund food already in transit.
+export function canReoptimizeMatchedBatch(batchId: string, deliveries: DeliveryJob[] | undefined): boolean {
+  if (!deliveries) return false;
+  const related = deliveries.filter(j => j.status !== 'Cancelled' &&
+    (j.batchId === batchId || j.stops.some(s => s.batchId === batchId)));
+  return related.length > 0 && related.every(j =>
+    (j.status === 'Awaiting Driver' || (j.status === 'At Hub' && j.leg === 2)) &&
+    j.batchId === batchId && j.stops.every(s => s.batchId === batchId) &&
+    !j.stops.some(s => s.kind === 'dropoff-centre' && s.completed));
 }
 
 /**
@@ -421,7 +418,8 @@ export function solveShelterRoutePlan(params: {
       allowMatchedReopt &&
       batch.allocatedServings > 0 &&
       (batch.stage === 'Matched' || batch.stage === 'At hub') &&
-      canReoptimizeMatchedBatch(batch.id, options.activeDeliveries)
+      canReoptimizeMatchedBatch(batch.id, options.activeDeliveries) &&
+      (options.activeDeliveries ?? []).filter(j => j.batchId === batch.id && j.status !== 'Cancelled').reduce((n,j) => n+j.servings,0) === batch.allocatedServings
     ) {
       availableServings = batch.confirmedServings;
       supersededBatchIds.push(batch.id);
@@ -504,7 +502,7 @@ export function solveShelterRoutePlan(params: {
   let totalPasses = 0;
 
   for (const primaryLot of orderedLots) {
-    while ((remainingBatch.get(primaryLot.batch.id) ?? 0) > 0) {
+    while (drivers.length > 0 && (remainingBatch.get(primaryLot.batch.id) ?? 0) > 0) {
       const primaryFree = remainingBatch.get(primaryLot.batch.id) ?? 0;
       const hub = hubs.find((h) => h.areaId === primaryLot.batch.areaId);
 
@@ -519,6 +517,7 @@ export function solveShelterRoutePlan(params: {
           const peerFree = remainingBatch.get(peerLot.batch.id) ?? 0;
           if (peerFree <= 0) continue;
           if (peerLot.batch.diet !== primaryLot.batch.diet) continue;
+          if (peerLot.originKind !== primaryLot.originKind) continue;
 
           // Only merge if co-located at Hub OR nearby pickup (<= 2.8 km detour) and enough thermal slack
           const pickupDistKm = estimateRoadTravel(
@@ -709,6 +708,7 @@ export function solveShelterRoutePlan(params: {
       const minSafeAcrossLots = Math.min(...activeLots.map((l) => l.safeTimeLeft));
       const canConsiderHub =
         !alreadyAtHub &&
+        activeLots.length === 1 &&
         Boolean(hub) &&
         minSafeAcrossLots >= directCutoff &&
         options.objective !== 'min-spoilage';
@@ -779,6 +779,7 @@ export function solveShelterRoutePlan(params: {
       }
 
       const finalOpt = useHub ? hubOpt : directOpt;
+      if (!evaluateThermalSafetyAcrossBatches(useHub ? hubOrigin : lastPickupLocation, finalOpt.ordered, activeLots.map(l=>l.batch), useHub ? hubBaseOffset : pickupLegsMinutes, referenceTimeMs)) break;
       totalPasses += finalOpt.passes;
 
       // Construct exact stops sequence with cumulative thermal telemetry
@@ -849,11 +850,11 @@ export function solveShelterRoutePlan(params: {
         const leg = estimateRoadTravel(cursorLoc, item.centre.location);
         const nextMin = cumMin + leg.minutes + 4;
         const stopMetric = evaluateBatchSpoilage(
-          activeLots[0].batch,
+          (activeLots.find(l => l.batch.id === item.batchId) ?? activeLots[0]).batch,
           referenceTimeMs,
           nextMin,
         );
-        if (stopMetric.status === 'DO_NOT_SERVE' || stopMetric.dangerMinutes >= 240) {
+        if (stopMetric.status === 'DO_NOT_SERVE' || stopMetric.dangerMinutes >= 240 || nextMin > item.request.neededByMinutes) {
           continue;
         }
         cumMin = nextMin;
@@ -880,27 +881,21 @@ export function solveShelterRoutePlan(params: {
         cursorLoc = item.centre.location;
       }
 
-      if (acceptedItems.length === 0) {
+      if (acceptedItems.length !== finalOpt.ordered.length || acceptedItems.length === 0) {
         break;
       }
 
       const routeServings = acceptedItems.reduce((s, x) => s + x.servings, 0);
 
-      // Reserve allocated counts cleanly
-      let toDeduct = routeServings;
+      // Reserve exactly the accepted drop-offs, not the tentative pickup manifest.
       for (const lot of activeLots) {
-        const usedHere = Math.min(toDeduct, activeBatchUsage.get(lot.batch.id) ?? 0);
-        remainingBatch.set(
-          lot.batch.id,
-          Math.max(0, (remainingBatch.get(lot.batch.id) ?? 0) - usedHere),
-        );
-        toDeduct -= usedHere;
+        const usedHere = acceptedItems.filter(item => item.batchId === lot.batch.id).reduce((n,item) => n+item.servings,0);
+        remainingBatch.set(lot.batch.id, Math.max(0, (remainingBatch.get(lot.batch.id) ?? 0) - usedHere));
+        const pickup = stops.find(s => s.batchId === lot.batch.id && (s.kind === 'pickup-restaurant' || s.kind === 'pickup-hub'));
+        if (pickup) pickup.servings = usedHere;
       }
       for (const item of acceptedItems) {
-        remainingReq.set(
-          item.request.id,
-          Math.max(0, (remainingReq.get(item.request.id) ?? 0) - item.servings),
-        );
+        remainingReq.set(item.request.id, Math.max(0, (remainingReq.get(item.request.id) ?? 0) - item.servings));
       }
 
       // Compute TRUE naive 1-to-1 baseline: individual point-to-point trips per stop
@@ -943,7 +938,7 @@ export function solveShelterRoutePlan(params: {
         useHub || alreadyAtHub ? 'via-hub' : 'direct';
 
       const allocations: AllocationMatch[] = acceptedItems.map((item, idx) => {
-        const stopRow = stops.find((s) => s.requestId === item.request.id);
+        const stopRow = stops.find((s) => s.requestId === item.request.id && s.batchId === item.batchId);
         const etaMin = stopRow?.cumulativeMinutes ?? cumMin;
         const dangerMin = stopRow?.projectedDangerMinutes ?? peakDanger;
         const matchedLot =

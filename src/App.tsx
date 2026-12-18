@@ -226,7 +226,9 @@ const AnnaSevaShell: React.FC = () => {
     setTwinModalOpen(true);
   };
 
-  const handleJumpToMap = () => {
+  const [showDispatchMap, setShowDispatchMap] = useState(false);
+  const handleJumpToMap = (dispatch = false) => {
+    setShowDispatchMap(dispatch === true);
     setActiveTab(
       state.activeRole === 'driver'
         ? 'mapRoutes'
@@ -360,7 +362,7 @@ const AnnaSevaShell: React.FC = () => {
     safeActiveTab === 'mapRoutes';
 
   const mapSideTab: 'pool' | 'routes' =
-    safeActiveTab === 'mapRoutes' ? 'routes' : 'pool';
+    safeActiveTab === 'mapRoutes' || (safeActiveTab === 'mapPool' && showDispatchMap) ? 'routes' : 'pool';
 
   const viewKey =
     safeActiveTab === 'workspace'

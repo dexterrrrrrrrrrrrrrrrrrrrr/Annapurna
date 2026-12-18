@@ -14,6 +14,7 @@ import { useAnnaSeva } from '../store/useAnnaSevaStore';
 import { TRANSLATIONS } from '../i18n/translations';
 import { getSampleHistoryRows } from '../lib/kitchenForecast';
 import { useKitchenForecast } from '../lib/useKitchenForecast';
+import { bengaluruToday } from '../lib/kitchenHistory';
 import { computeSmartFootfallEstimate } from '../lib/indianCalendar';
 import { KitchenForecastPanel } from './KitchenForecastPanel';
 import { KitchenIntakePanel } from './KitchenIntakePanel';
@@ -45,10 +46,10 @@ export const KitchenPrepAndVoiceModule: React.FC<KitchenPrepAndVoiceModuleProps>
   const restId = activeRestaurant?.id ?? 'R-01';
   const rawHistory = state.kitchenHistory?.[restId] ?? [];
   const historyCount =
-    rawHistory.length > 0 ? rawHistory.length : getSampleHistoryRows().length;
+    state.kitchenHistory?.[restId] !== undefined ? rawHistory.length : getSampleHistoryRows().length;
   const voiceTurns = state.intakeMessages?.length ?? 0;
 
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = useMemo(bengaluruToday, []);
 
   const loadTodayWeather = useCallback(async () => {
     if (!activeRestaurant) return;
@@ -81,7 +82,7 @@ export const KitchenPrepAndVoiceModule: React.FC<KitchenPrepAndVoiceModuleProps>
     if (!activeRestaurant) return null;
     const restHist = state.kitchenHistory?.[activeRestaurant.id];
     const isCustomHistory = Boolean(restHist && restHist.length > 0);
-    const history = isCustomHistory ? restHist! : getSampleHistoryRows();
+    const history = (restHist ?? getSampleHistoryRows()).filter(row => row.day < todayIso);
     const avgPrepared = Math.round(
       history.reduce((s, r) => s + r.prepared, 0) / Math.max(1, history.length),
     );
@@ -91,7 +92,7 @@ export const KitchenPrepAndVoiceModule: React.FC<KitchenPrepAndVoiceModuleProps>
 
   const todayForecast = useKitchenForecast(prepContext?.history ?? [], subPage === 'today' && prepContext ? {
     day: todayIso,
-    planned: prepContext.avgPrepared,
+    planned: Math.max(1, prepContext.avgPrepared),
     footfall: Math.round(prepContext.smart.estimatedFootfall),
     rain_mm: todayRainMm,
     event_scale: prepContext.smart.calendar.eventScaleSuggested,
@@ -310,27 +311,11 @@ export const KitchenPrepAndVoiceModule: React.FC<KitchenPrepAndVoiceModuleProps>
         </div>
       )}
 
-      {subPage === 'forecast' && (
+      {(subPage === 'forecast' || subPage === 'analytics' || subPage === 'history') && (
         <KitchenForecastPanel
           restaurant={activeRestaurant}
           onPrefillStepA={onPrefillStepA}
-          activeSection="forecast"
-        />
-      )}
-
-      {subPage === 'analytics' && (
-        <KitchenForecastPanel
-          restaurant={activeRestaurant}
-          onPrefillStepA={onPrefillStepA}
-          activeSection="analytics"
-        />
-      )}
-
-      {subPage === 'history' && (
-        <KitchenForecastPanel
-          restaurant={activeRestaurant}
-          onPrefillStepA={onPrefillStepA}
-          activeSection="history"
+          activeSection={subPage}
         />
       )}
     </div>

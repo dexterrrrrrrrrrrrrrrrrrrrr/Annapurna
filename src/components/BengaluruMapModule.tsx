@@ -474,7 +474,8 @@ export const BengaluruMapModule: React.FC<BengaluruMapModuleProps> = ({
   const handleRequestRoadRoute = useCallback((req: RoadRouteRequest) => {
     setRoadRouteError('');
     setRoadRouteLoading(true);
-    setRoadRouteRequest(req);
+    // Keep route identity tied to the actual ordered stop sequence.
+    setRoadRouteRequest({...req, key: req.key + ':' + JSON.stringify([req.origin, req.intermediates ?? [], req.destination]) + ':' + Date.now()});
   }, []);
 
   const handleRoadRouteResult = useCallback(
@@ -2051,6 +2052,12 @@ export const BengaluruMapModule: React.FC<BengaluruMapModuleProps> = ({
                     const centre = state.centres.find(
                       (c) => c.id === job.centreId,
                     );
+                    const routeStops = job.stops.filter(s => !s.completed);
+                    const driver = state.drivers.find(d => d.id === job.driverId);
+                    const points = routeStops.map(s => s.location);
+                    if (points.length === 1 && driver) points.unshift(driver.location);
+                    const routeOrigin = points[0];
+                    const routeDestination = points[points.length - 1];
                     const isActiveDriver =
                       selected?.kind === 'driver' &&
                       selected.id === job.driverId;
@@ -2095,14 +2102,15 @@ export const BengaluruMapModule: React.FC<BengaluruMapModuleProps> = ({
                             </span>
                           </div>
                         </button>
-                        {rest && centre && (
+                        {points.length >= 2 && routeOrigin && routeDestination && (
                           <button
                             type="button"
                             onClick={() =>
                               handleRequestRoadRoute({
                                 key: `dispatch-${job.id}`,
-                                origin: rest.location,
-                                destination: centre.location,
+                                origin: routeOrigin,
+                                destination: routeDestination,
+                                intermediates: points.slice(1, -1),
                                 label: `${job.restaurantName} → ${job.centreName}`,
                               })
                             }

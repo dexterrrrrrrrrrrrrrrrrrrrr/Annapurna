@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   APIProvider,
   APILoadingStatus,
@@ -10,7 +10,7 @@ import {
   useMap,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
-import { ExternalLink, Route as RouteIcon } from 'lucide-react';
+import { ExternalLink, Maximize, Minimize, Route as RouteIcon } from 'lucide-react';
 import {
   BASAVANAGUDI_JAYANAGAR_BOUNDS,
   BASAVANAGUDI_JAYANAGAR_CENTER,
@@ -62,6 +62,7 @@ export interface RoadRouteRequest {
   key: string;
   origin: LatLng;
   destination: LatLng;
+  intermediates?: LatLng[];
   label: string;
 }
 
@@ -723,6 +724,7 @@ const GoogleRoadRouteOverlay: React.FC<{
   const destLat = roadRouteRequest?.destination.lat ?? 0;
   const destLng = roadRouteRequest?.destination.lng ?? 0;
   const routeLabel = roadRouteRequest?.label ?? '';
+  const waypointKey = JSON.stringify(roadRouteRequest?.intermediates ?? []);
 
   useEffect(() => {
     const clearPolylines = () => {
@@ -793,6 +795,7 @@ const GoogleRoadRouteOverlay: React.FC<{
       const request: google.maps.routes.ComputeRoutesRequest = {
         origin: { lat: originLat, lng: originLng },
         destination: { lat: destLat, lng: destLng },
+        intermediates: (JSON.parse(waypointKey) as LatLng[]).map(location => ({location})),
         travelMode: 'DRIVING' as const,
         fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
         internalUsageAttributionIds: ['gmp_mcp_codeassist_v1_aistudio'],
@@ -837,6 +840,8 @@ const GoogleRoadRouteOverlay: React.FC<{
           distanceKm,
           durationMinutes,
         };
+        const oldKeys = Object.keys(cacheRef.current);
+        if (oldKeys.length >= 20) delete cacheRef.current[oldKeys[0]];
         cacheRef.current[requestKey] = {
           summary,
           path: pathLiterals,
@@ -856,7 +861,7 @@ const GoogleRoadRouteOverlay: React.FC<{
         }
         onResultRef.current(
           null,
-          'Unable to load road route right now. Showing direct hub distance.',
+          'Unable to load Google road route. Check Routes API access or retry; the estimated route remains visible.',
         );
       });
 
@@ -873,6 +878,7 @@ const GoogleRoadRouteOverlay: React.FC<{
     destLat,
     destLng,
     routeLabel,
+    waypointKey,
     onResultRef,
   ]);
 
@@ -993,7 +999,7 @@ const InnerCorridorMap: React.FC<GoogleMapsCorridorViewportProps> = (props) => {
       mapTypeControl={false}
       streetViewControl={true}
       zoomControl={true}
-      fullscreenControl={true}
+      fullscreenControl={false}
       scaleControl={true}
       clickableIcons={true}
       onClick={() => {
@@ -1398,6 +1404,21 @@ export const GoogleMapsCorridorViewport: React.FC<
   GoogleMapsCorridorViewportProps
 > = (props) => {
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY ?? '';
+  // Use viewport fullscreen, not the native Fullscreen API (Safari and embedded WebViews may deny it).
+  // The same map stays mounted, preserving its camera, markers and selected route.
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    if (!expanded) return;
+    const oldOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setExpanded(false); };
+    window.addEventListener('keydown', escape);
+    return () => {
+      document.body.style.overflow = oldOverflow;
+      window.removeEventListener('keydown', escape);
+    };
+  }, [expanded]);
+
 
   if (!apiKey) {
     return (
@@ -1421,7 +1442,16 @@ export const GoogleMapsCorridorViewport: React.FC<
       region="IN"
       libraries={['marker', 'routes', 'places']}
     >
-      <InnerCorridorMap {...props} />
+      <div className={expanded ? 'fixed inset-0 z-[9999] bg-white' : 'relative w-full h-full'} data-testid="map-fullscreen-viewport" style={expanded ? { height: '100dvh', width: '100vw' } : undefined}>
+        <InnerCorridorMap {...props} />
+        <button type="button" aria-label={expanded ? 'Exit fullscreen map' : 'Open fullscreen map'} aria-pressed={expanded}
+          title={expanded ? 'Exit fullscreen map (Esc)' : 'Open fullscreen map'}
+          onClick={() => setExpanded(value => !value)}
+          className="absolute right-[10px] z-[25] grid place-items-center w-10 h-10 rounded-sm bg-white text-[#52525B] shadow-md hover:text-[#154334] cursor-pointer"
+          style={{top: expanded ? 10 : 52}}>
+          {expanded ? <Minimize size={20} /> : <Maximize size={20} />}
+        </button>
+      </div>
     </APIProvider>
   );
 };

@@ -152,8 +152,11 @@ export const ShelterRoutePlannerPanel: React.FC<ShelterRoutePlannerPanelProps> =
   };
 
   const handleDispatchSingle = (route: PlannedVehicleRoute) => {
-    commitRoutePlan(plan, route.id);
-    if (selectedRouteId === route.id) setSelectedRouteId(null);
+    const result = commitRoutePlan(plan, route.id);
+    if (result.routesDispatched > 0) {
+      if (selectedRouteId === route.id) setSelectedRouteId(null);
+      onDispatched?.();
+    }
   };
 
   return (

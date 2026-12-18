@@ -18,6 +18,7 @@ import {
   parseKitchenCsv,
 } from '../lib/kitchenForecast';
 import { useKitchenForecast } from '../lib/useKitchenForecast';
+import { bengaluruToday } from '../lib/kitchenHistory';
 import { computeSmartFootfallEstimate } from '../lib/indianCalendar';
 import type { Restaurant } from '../types';
 
@@ -29,6 +30,7 @@ interface KitchenForecastPanelProps {
   activeSection?: ForecastSubSection;
 }
 
+const EMPTY_HISTORY: import('../types').KitchenHistoryRow[] = [];
 const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export const KitchenForecastPanel: React.FC<KitchenForecastPanelProps> = ({
@@ -45,23 +47,24 @@ export const KitchenForecastPanel: React.FC<KitchenForecastPanelProps> = ({
   } = useAnnaSeva();
   const t = TRANSLATIONS[state.language];
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const weatherRequestRef = useRef(0);
 
   const restId = restaurant?.id ?? 'R-01';
   const rawHistory = useMemo(
-    () => state.kitchenHistory?.[restId] ?? [],
+    () => state.kitchenHistory?.[restId] ?? EMPTY_HISTORY,
     [state.kitchenHistory, restId],
   );
-  const usingSampleBaseline = rawHistory.length === 0;
+  const usingSampleBaseline = state.kitchenHistory?.[restId] === undefined;
   const effectiveHistory = useMemo(
-    () => (rawHistory.length > 0 ? rawHistory : getSampleHistoryRows()),
-    [rawHistory],
+    () => (usingSampleBaseline ? getSampleHistoryRows() : rawHistory),
+    [rawHistory, usingSampleBaseline],
   );
   const savedForRest = useMemo(
     () => (state.savedForecasts ?? []).filter((f) => f.restaurantId === restId),
     [state.savedForecasts, restId],
   );
 
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = useMemo(bengaluruToday, []);
 
   const [targetDay, setTargetDay] = useState<string>(todayIso);
   const [rainMm, setRainMm] = useState<number>(0);
@@ -77,14 +80,14 @@ export const KitchenForecastPanel: React.FC<KitchenForecastPanelProps> = ({
   const [historyWindowDays, setHistoryWindowDays] = useState<14 | 30 | 45 | 90>(45);
 
   const smartFootfall = useMemo(
-    () => computeSmartFootfallEstimate(effectiveHistory, targetDay, rainMm, state.language),
+    () => computeSmartFootfallEstimate(effectiveHistory.filter(row => row.day < targetDay), targetDay, rainMm, state.language),
     [effectiveHistory, targetDay, rainMm, state.language],
   );
 
   const applySmartContext = useCallback(
     (nextRainMm: number, dayIso: string) => {
       const smart = computeSmartFootfallEstimate(
-        effectiveHistory,
+        effectiveHistory.filter(row => row.day < dayIso),
         dayIso,
         nextRainMm,
         state.language,
@@ -101,6 +104,7 @@ export const KitchenForecastPanel: React.FC<KitchenForecastPanelProps> = ({
   const fetchWeatherAndSync = useCallback(
     async (dayIso: string, shouldApplySmart: boolean) => {
       if (!restaurant) return;
+      const requestId = ++weatherRequestRef.current;
       setWeatherLoading(true);
       try {
         const res = await fetch(
@@ -111,6 +115,7 @@ export const KitchenForecastPanel: React.FC<KitchenForecastPanelProps> = ({
           source?: string;
           error?: string;
         };
+        if (requestId !== weatherRequestRef.current) return;
         if (res.ok && typeof data.rain_mm === 'number') {
           const mm = Number(data.rain_mm);
           setWeatherNote(`${mm} mm · ${data.source || 'Open-Meteo'}`);
@@ -126,25 +131,27 @@ export const KitchenForecastPanel: React.FC<KitchenForecastPanelProps> = ({
           }
         }
       } catch {
+        if (requestId !== weatherRequestRef.current) return;
         setWeatherNote('Local weather baseline');
         if (shouldApplySmart) {
           applySmartContext(rainMm, dayIso);
         }
       } finally {
-        setWeatherLoading(false);
+        if (requestId === weatherRequestRef.current) setWeatherLoading(false);
       }
     },
     [restaurant, applySmartContext, rainMm],
   );
 
   useEffect(() => {
-    if (!autoSync) return;
+    if (!autoSync) { weatherRequestRef.current++; setWeatherLoading(false); return; }
     applySmartContext(rainMm, targetDay);
-    void fetchWeatherAndSync(targetDay, true);
+    if (activeSection !== 'history') void fetchWeatherAndSync(targetDay, true);
+    return () => { weatherRequestRef.current++; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [restId, targetDay, autoSync, effectiveHistory.length]);
+  }, [restId, targetDay, autoSync, effectiveHistory, activeSection]);
 
-  const forecast = useKitchenForecast(effectiveHistory, {
+  const forecast = useKitchenForecast(effectiveHistory, activeSection === 'history' ? null : {
     day: targetDay,
     planned: Math.max(1, Math.round(planned)),
     footfall: Math.max(0, Math.round(footfall)),
@@ -163,6 +170,8 @@ export const KitchenForecastPanel: React.FC<KitchenForecastPanelProps> = ({
     if (!file) return;
     setCsvError('');
     const reader = new FileReader();
+    reader.onerror = () => setCsvError('Could not read CSV file. Please try again.');
+    if (file.size > 2_000_000) { setCsvError('CSV is too large (maximum 2 MB).'); e.target.value = ''; return; }
     reader.onload = () => {
       const text = String(reader.result || '');
       const parsed = parseKitchenCsv(text, false);
@@ -215,7 +224,7 @@ export const KitchenForecastPanel: React.FC<KitchenForecastPanelProps> = ({
   };
 
   const filteredDaily = useMemo(
-    () => analysis.daily.slice(-historyWindowDays),
+    () => historyWindowDays === 90 ? analysis.daily : analysis.daily.slice(-historyWindowDays),
     [analysis.daily, historyWindowDays],
   );
 
@@ -243,8 +252,8 @@ export const KitchenForecastPanel: React.FC<KitchenForecastPanelProps> = ({
   const trendChart = useMemo(() => {
     const pts = filteredDaily;
     if (pts.length === 0) return null;
-    const rawMin = Math.min(...pts.map((p) => p.consumed), 100);
-    const rawMax = Math.max(...pts.map((p) => p.prepared), 250);
+    const rawMin = pts.reduce((min, p) => Math.min(min, p.consumed), 100);
+    const rawMax = pts.reduce((max, p) => Math.max(max, p.prepared), 250);
     const minVal = Math.max(0, Math.floor((rawMin - 20) / 50) * 50);
     const maxVal = Math.ceil((rawMax + 25) / 50) * 50;
     const span = Math.max(50, maxVal - minVal);
@@ -282,7 +291,7 @@ export const KitchenForecastPanel: React.FC<KitchenForecastPanelProps> = ({
       ' Z';
 
     const yTicks: number[] = [];
-    const tickStep = span <= 250 ? 50 : 100;
+    const tickStep = Math.max(50, Math.ceil(span / 600) * 100);
     for (let v = minVal; v <= maxVal; v += tickStep) {
       yTicks.push(v);
     }
