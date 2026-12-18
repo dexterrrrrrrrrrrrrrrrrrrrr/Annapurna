@@ -1442,7 +1442,7 @@ export const GoogleMapsCorridorViewport: React.FC<
       region="IN"
       libraries={['marker', 'routes', 'places']}
     >
-      <div className={expanded ? 'fixed inset-0 z-[9999] bg-white' : 'relative w-full h-full'} data-testid="map-fullscreen-viewport" style={expanded ? { height: '100dvh', width: '100vw' } : undefined}>
+      <div className={expanded ? 'fixed inset-0 z-[9999] bg-white' : 'relative w-full h-full'} data-testid="map-fullscreen-viewport" data-expanded={expanded} style={expanded ? { height: '100dvh', width: '100vw' } : undefined}>
         <InnerCorridorMap {...props} />
         <button type="button" aria-label={expanded ? 'Exit fullscreen map' : 'Open fullscreen map'} aria-pressed={expanded}
           title={expanded ? 'Exit fullscreen map (Esc)' : 'Open fullscreen map'}

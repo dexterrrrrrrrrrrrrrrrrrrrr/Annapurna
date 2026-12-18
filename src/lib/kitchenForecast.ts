@@ -125,15 +125,29 @@ export async function runSurplusForecast(
 ): Promise<ForecastResult> {
   const prior = history.filter((h) => h.day < input.day)
     .sort((a, b) => a.day.localeCompare(b.day)).slice(-730);
-  const response = await fetch('/api/kitchen-forecast', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ history: prior, input }),
-    signal,
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Forecast service unavailable.');
-  return result as ForecastResult;
+  // A cancelled/previous forecast may still be releasing the single Python worker.
+  // Retry only the explicit busy status, not errors or timed-out training.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await fetch('/api/kitchen-forecast', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ history: prior, input }),
+      signal,
+    });
+    const result = await response.json();
+    if (response.status === 503 && result.error === 'Forecast service busy. Please retry.' && attempt < 2) {
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) { reject(signal.reason); return; }
+        const abort = () => { clearTimeout(timer); reject(signal?.reason); };
+        const timer = setTimeout(() => {signal?.removeEventListener('abort', abort); resolve();}, 1500 * (attempt + 1));
+        signal?.addEventListener('abort', abort, {once:true});
+      });
+      continue;
+    }
+    if (!response.ok) throw new Error(result.error || 'Forecast service unavailable.');
+    return result as ForecastResult;
+  }
+  throw new Error('Forecast service busy. Please retry.');
 }
 
 export function computeKitchenAnalysis(

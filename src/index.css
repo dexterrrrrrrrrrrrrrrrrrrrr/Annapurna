@@ -76,6 +76,12 @@
   background-color: #EDE7DC;
 }
 
+/* The map itself creates a stacking context; raise that parent only in fullscreen. */
+.annaseva-google-map:has([data-expanded='true']) {
+  z-index: 2147483647;
+  overflow: visible;
+}
+
 @keyframes alarm-flash {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }

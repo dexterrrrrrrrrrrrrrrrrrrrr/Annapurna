@@ -655,20 +655,25 @@ export function solveShelterRoutePlan(params: {
 
       const chosenItems: CandidateStopItem[] = [];
       for (const cand of feasibleCandidates) {
-        if (chosenItems.length >= maxStops) break;
+        if (new Set(chosenItems.map(item => item.request.id)).size >= maxStops) break;
         const reqNeed = remainingReq.get(cand.request.id) ?? 0;
         let needLeft = reqNeed;
 
         // Try pulling from compatible batches on the vehicle
         for (const lot of tourLots) {
           if (needLeft <= 0) break;
+          // Every portion allocated to this shelter must independently pass compatibility.
+          if (!isDietCompatible(lot.batch.diet, cand.request.dietNeed)) continue;
+          const exclusions = new Set([...cand.centre.excludedAllergens, ...cand.request.allergies].map(a => a.toLowerCase()));
+          if (lot.batch.allergens.some(a => exclusions.has(a.toLowerCase()))) continue;
           const lotLeft = lotSupplyLeft.get(lot.batch.id) ?? 0;
           if (lotLeft <= 0) continue;
           const take = Math.min(lotLeft, needLeft);
           if (take <= 0) continue;
 
-          // Record one drop item per centre (combine if pulled from multiple batches cleanly)
-          const existing = chosenItems.find((c) => c.request.id === cand.request.id);
+          // A shelter can receive portions of different batches. Keep each batch's own
+          // manifest entry so the solver cannot over-allocate or scan the wrong QR.
+          const existing = chosenItems.find((c) => c.request.id === cand.request.id && c.batchId === lot.batch.id);
           if (existing) {
             existing.servings += take;
           } else {
@@ -689,9 +694,7 @@ export function solveShelterRoutePlan(params: {
       const activeBatchUsage = new Map<string, number>();
       let usedAssigned = 0;
       for (const lot of tourLots) {
-        const origLoad = Math.min(remainingBatch.get(lot.batch.id) ?? 0, vehicleCap);
-        const unused = lotSupplyLeft.get(lot.batch.id) ?? 0;
-        const used = Math.max(0, origLoad - unused);
+        const used = chosenItems.filter(item => item.batchId === lot.batch.id).reduce((n,item)=>n+item.servings,0);
         if (used > 0) {
           activeBatchUsage.set(lot.batch.id, used);
           usedAssigned += used;

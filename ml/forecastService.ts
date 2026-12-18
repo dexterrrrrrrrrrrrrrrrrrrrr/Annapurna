@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import type { Request, Response } from 'express';
 
 const worker = fileURLToPath(new URL('./predict.py', import.meta.url));
 let active = 0;
+// Avoid retraining identical requests from forecast/analytics navigation. Bounded RAM, no disk.
+const recent = new Map<string, { timestamp: number; result: unknown }>();
 const camelize = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(camelize);
   if (value && typeof value === 'object') return Object.fromEntries(
@@ -20,7 +23,11 @@ export function kitchenForecastHandler(req: Request, res: Response) {
     res.status(400).json({ error: 'Provide forecast inputs and up to 730 history rows.' });
     return;
   }
-  if (active >= 4) {
+  const payload = JSON.stringify({ history, input });
+  const key = createHash('sha256').update(payload).digest('hex');
+  const cached = recent.get(key);
+  if (cached && Date.now() - cached.timestamp < 300_000) { res.json(cached.result); return; }
+  if (active >= 1) {
     res.status(503).json({ error: 'Forecast service busy. Please retry.' });
     return;
   }
@@ -40,7 +47,7 @@ export function kitchenForecastHandler(req: Request, res: Response) {
   const timer = setTimeout(() => {
     child.kill('SIGKILL');
     finish(504, { error: 'Forecast calculation timed out. Please retry.' });
-  }, 20000);
+  }, 60000);
   res.on('close', () => {
     if (!finished) { finished = true; clearTimeout(timer); child.kill('SIGKILL'); }
   });
@@ -67,10 +74,12 @@ export function kitchenForecastHandler(req: Request, res: Response) {
         result.modelLabel = raw.model;
         result.model = raw.model === 'Gradient boosting' ? 'boosting-ensemble' : 'weekday-baseline';
       }
+      if (recent.size >= 8) recent.delete(recent.keys().next().value!);
+      recent.set(key, {timestamp: Date.now(), result});
       finish(200, result);
     } catch {
       finish(503, { error: 'Gradient Boosting service unavailable. Check Python and ML dependencies.' });
     }
   });
-  child.stdin.end(JSON.stringify({ history, input }));
+  child.stdin.end(payload);
 }
